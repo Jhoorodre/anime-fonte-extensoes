@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "Rede Canais"
-    versionCode = 6
+    versionCode = 7
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "pt-BR"
-        baseUrl = "https://redecanaisby.cfd"
+        baseUrl = "https://redecanais.city"
     }
 }
 

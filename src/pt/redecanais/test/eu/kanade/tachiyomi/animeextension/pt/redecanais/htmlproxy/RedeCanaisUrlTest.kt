@@ -8,6 +8,8 @@ import org.junit.Test
 class RedeCanaisUrlTest {
     @Test
     fun recognizesCurrentAndLegacyHosts() {
+        assertTrue("redecanais.city".isRedeCanaisHost())
+        assertTrue("www.redecanais.city".isRedeCanaisHost())
         assertTrue("redecanais.plus".isRedeCanaisHost())
         assertTrue("www.redecanais.plus".isRedeCanaisHost())
         assertTrue("redecanaisby.cfd".isRedeCanaisHost())
@@ -19,9 +21,19 @@ class RedeCanaisUrlTest {
     @Test
     fun rewritesMirrorHostsToBaseHost() {
         assertEquals(
-            "https://redecanaisby.cfd/flash-lista-de-episodios_0000038db.html?audio=dub",
+            "https://redecanais.city/flash-lista-de-episodios_0000038db.html?audio=dub",
             "https://www.redecanais.plus/flash-lista-de-episodios_0000038db.html?audio=dub"
-                .toRedeCanaisHost("redecanaisby.cfd"),
+                .toRedeCanaisHost("redecanais.city"),
+        )
+        assertEquals(
+            "https://redecanais.city/player3/server.php?vid=1.mp4",
+            "https://www.redecanaisby.cfd/player3/server.php?vid=1.mp4"
+                .toRedeCanaisHost("redecanais.city"),
+        )
+        assertEquals(
+            "https://redecanais.city/naruto-lista-de-episodios_0000088ad.html?audio=dub",
+            "https://www.redecanais.city/naruto-lista-de-episodios_0000088ad.html?audio=dub"
+                .toRedeCanaisHost("redecanais.city"),
         )
         assertEquals(
             "https://redecanaisby.cfd/player3/server.php?vid=1.mp4",
@@ -33,6 +45,6 @@ class RedeCanaisUrlTest {
     @Test
     fun keepsExternalUrls() {
         val external = "https://cdn.example.com/video.mp4"
-        assertEquals(external, external.toRedeCanaisHost("redecanaisby.cfd"))
+        assertEquals(external, external.toRedeCanaisHost("redecanais.city"))
     }
 }

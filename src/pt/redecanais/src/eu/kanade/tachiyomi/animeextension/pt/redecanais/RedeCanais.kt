@@ -564,7 +564,7 @@ abstract class RedeCanais :
         private const val PREFERRED_AUDIO_DEFAULT = SUBBED_AUDIO
         private const val PREF_DOMAIN_KEY = "preferred_domain"
         private const val PREF_DOMAIN_TITLE = "Domínio atual (requer reinicialização da app)"
-        private const val PREF_DOMAIN_DEFAULT = "https://redecanaisby.cfd"
+        private const val PREF_DOMAIN_DEFAULT = "https://redecanais.city"
         private const val PLAYER_HTML_PEEK_BYTES = 2L * 1024L * 1024L
         private const val DUBBED_AUDIO_PARAM = "rc_dublado"
         private const val SUBBED_AUDIO_PARAM = "rc_legendado"
