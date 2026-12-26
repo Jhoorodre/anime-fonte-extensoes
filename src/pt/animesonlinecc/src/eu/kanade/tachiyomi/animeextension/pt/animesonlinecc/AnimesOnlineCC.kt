@@ -7,9 +7,13 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
 import keiyoushi.annotation.Source
+import keiyoushi.network.get
+import keiyoushi.utils.useAsJsoup
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -19,6 +23,35 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     // ============================== Popular ===============================
     override fun popularAnimeSelector() = "article.w_item_b > a"
+
+    override fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
+        val link = element.selectFirst("a") ?: element
+        val img = element.selectFirst("img")!!
+        setUrlWithoutDomain(resolveElementUrl(link, baseUrl))
+        title = img.attr("alt")
+        thumbnail_url = img.getImageUrl()
+    }
+
+    // ============================== Episodes ==============================
+    override fun episodeFromElement(element: Element, seasonName: String): SEpisode = SEpisode.create().apply {
+        val epNum = element.selectFirst("div.numerando")!!.text()
+            .trim()
+            .let(episodeNumberRegex::find)
+            ?.groupValues
+            ?.last() ?: "0"
+        val href = element.selectFirst("div.episodiotitle > a[href]")
+            ?: element.selectFirst("a[href]")!!
+        val episodeName = href.ownText().trim()
+        episode_number = epNum.toFloatOrNull() ?: 0F
+        date_upload = element.selectFirst(episodeDateSelector)
+            ?.text()
+            ?.toDate() ?: 0L
+        name = buildString {
+            append("$episodeSeasonPrefix $seasonName x $epNum")
+            if (episodeName.isNotEmpty()) append(" - $episodeName")
+        }
+        setUrlWithoutDomain(resolveElementUrl(href, baseUrl))
+    }
 
     // =============================== Latest ===============================
     override fun latestUpdatesNextPageSelector() = NEXT_PAGE_SELECTOR
@@ -49,6 +82,8 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     // =========================== Anime Details ============================
     override val additionalInfoSelector = "div.wp-content"
+
+    override fun Document.getDescription(): String = extractDescription(this)
 
     override fun animeDetailsParse(document: Document): SAnime {
         val sheader = document.selectFirst("div.sheader")!!
@@ -118,6 +153,20 @@ abstract class AnimesOnlineCC : DooPlay() {
     // ============================= Utilities ==============================
     override val animeMenuSelector = "div.pag_episodes div.item a[href] i.icon-bars"
 
+    override fun getAnimeUrl(anime: SAnime): String = normalizeUrl(anime.url, baseUrl)
+
+    override fun getEpisodeUrl(episode: SEpisode): String = normalizeUrl(episode.url, baseUrl)
+
+    override suspend fun getRealAnimeDoc(document: Document): Document {
+        val menu = document.selectFirst(animeMenuSelector)
+        return if (menu != null) {
+            val originalUrl = resolveElementUrl(menu.parent()!!, baseUrl)
+            client.get(originalUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
+        } else {
+            document
+        }
+    }
+
     override fun List<Hoster>.sortHosters(): List<Hoster> {
         val language = preferences.getString(PREF_LANGUAGE_KEY, PREF_LANGUAGE_DEFAULT)!!
         return sortedByDescending { it.hosterName.equals(language, true) }
@@ -143,6 +192,31 @@ abstract class AnimesOnlineCC : DooPlay() {
         internal const val NEXT_PAGE_SELECTOR = "div.pagination > a.arrow_pag > i.icon-caret-right"
 
         internal fun isSearchUrl(url: String): Boolean = "/?s=" in url || "/search/" in url
+
+        internal fun normalizeUrl(url: String, baseUrl: String): String {
+            val trimmed = url.trim()
+            return when {
+                trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+                else -> "${baseUrl.trimEnd('/')}/${trimmed.trimStart('/')}"
+            }
+        }
+
+        internal fun resolveElementUrl(element: Element, baseUrl: String): String = element.attr("abs:href")
+            .takeIf(String::isNotBlank)
+            ?: normalizeUrl(element.attr("href"), baseUrl)
+
+        internal fun extractDescription(document: Document): String {
+            val paragraphs = document.select("div.wp-content p")
+                .map { it.text().trim() }
+                .filter(String::isNotEmpty)
+            if (paragraphs.isNotEmpty()) {
+                return paragraphs.joinToString("\n\n")
+            }
+
+            return document.selectFirst("div.wp-content")?.ownText()?.trim()?.takeIf(String::isNotEmpty)
+                ?: document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()?.takeIf(String::isNotEmpty)
+                ?: document.selectFirst("meta[name=description]")?.attr("content")?.trim().orEmpty()
+        }
 
         internal fun buildSearchUrl(baseUrl: String, page: Int, query: String): String = baseUrl.toHttpUrl().newBuilder()
             .addPathSegment("search")
