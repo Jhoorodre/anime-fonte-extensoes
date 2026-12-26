@@ -7,7 +7,7 @@ import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.utils.bodyString
 import okhttp3.CacheControl
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Element
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -73,9 +73,10 @@ abstract class BetterAnimeIo : DooPlay() {
 
         return when {
             "jwplayer?source=" in url || "jwplayer/?source=" in url -> {
-                val encodedSource = url.toHttpUrl().queryParameter("source") ?: return emptyList()
-                extractor.extractVideosFromApi(encodedSource)
+                val encodedSource = url.toHttpUrlOrNull()?.queryParameter("source") ?: return emptyList()
+                extractor.extractVideos(encodedSource, headers)
             }
+            "blogger.com/video.g" in url -> extractor.extractVideosFromBloggerUrl(url, headers)
             else -> emptyList()
         }
     }

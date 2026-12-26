@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "BetterAnimeIo"
-    versionCode = 4
+    versionCode = 5
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "dooplay"
@@ -15,4 +15,29 @@ yuzono {
         lang = "pt-BR"
         baseUrl = "https://betteranime.io"
     }
+}
+
+android {
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+    sourceSets {
+        named("test") {
+            java.directories.clear()
+            java.directories.add("test")
+            kotlin.directories.clear()
+            kotlin.directories.add("test")
+        }
+    }
+}
+
+dependencies {
+    implementation(project(":lib:bloggerextractor"))
+    testImplementation(libs.junit)
+    testImplementation(libs.bundles.common)
+    testImplementation(project(":extensions-lib"))
+}
+
+tasks.matching { it.name.startsWith("ksp") && it.name.endsWith("UnitTestKotlin") }.configureEach {
+    enabled = false
 }
