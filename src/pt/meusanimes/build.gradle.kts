@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Meus Animes"
-    versionCode = 9
+    versionCode = 10
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
@@ -18,4 +18,22 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:bloggerextractor"))
+    testImplementation(libs.junit)
+    testImplementation(libs.bundles.common)
+    testImplementation(project(":extensions-lib"))
+}
+
+android {
+    sourceSets {
+        named("test") {
+            java.directories.clear()
+            java.directories.add("test")
+            kotlin.directories.clear()
+            kotlin.directories.add("test")
+        }
+    }
+}
+
+tasks.matching { it.name.startsWith("ksp") && it.name.endsWith("UnitTestKotlin") }.configureEach {
+    enabled = false
 }
