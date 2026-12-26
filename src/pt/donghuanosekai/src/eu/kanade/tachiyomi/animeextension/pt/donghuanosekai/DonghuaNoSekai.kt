@@ -45,12 +45,14 @@ abstract class DonghuaNoSekai :
     // ============================== Popular ===============================
     override fun popularAnimeRequest(page: Int) = GET(baseUrl, headers)
 
-    override fun popularAnimeSelector() = "div.sidebarContent div.navItensTop li > a"
+    override fun popularAnimeSelector() = POPULAR_ANIME_SELECTOR
 
-    override fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
-        setUrlWithoutDomain(element.attr("href"))
-        title = element.attr("title")
-        thumbnail_url = element.selectFirst("img")?.attr("src")
+    override fun popularAnimeFromElement(element: Element) = parsePopularItem(element).let { item ->
+        SAnime.create().apply {
+            title = item.title
+            thumbnail_url = item.thumbnailUrl
+            setUrlWithoutDomain(item.url)
+        }
     }
 
     override fun popularAnimeNextPageSelector() = null
@@ -273,6 +275,18 @@ abstract class DonghuaNoSekai :
 
     companion object {
         const val PREFIX_SEARCH = "id:"
+        internal const val POPULAR_ANIME_SELECTOR = "div.sidebarContent ul.postsNew > li > a"
+
+        internal data class PopularItem(val url: String, val title: String, val thumbnailUrl: String?)
+
+        internal fun parsePopularItem(element: Element) = PopularItem(
+            url = element.attr("href"),
+            title = element.selectFirst("h4.title")?.text()?.trim()
+                ?.takeIf(String::isNotBlank)
+                ?: element.attr("title"),
+            thumbnailUrl = (element.selectFirst("div.thumb img") ?: element.selectFirst("img"))
+                ?.attr("src"),
+        )
 
         private val DATE_FORMATTER by lazy {
             SimpleDateFormat("MMMM dd, yyyy", Locale("pt", "BR"))
