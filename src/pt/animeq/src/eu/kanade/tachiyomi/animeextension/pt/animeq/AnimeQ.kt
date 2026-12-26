@@ -19,12 +19,18 @@ import org.jsoup.nodes.Element
 @Source
 abstract class AnimeQ : DooPlay() {
     // ============================== Popular ===============================
-    override fun popularAnimeSelector() = "article.w_item_a > a, article.w_item_b > a"
+    override fun popularAnimeSelector() = POPULAR_ANIME_SELECTOR
 
-    override fun popularAnimeUrl(page: Int) = "$baseUrl/anime"
+    override fun popularAnimeUrl(page: Int) = if (page > 1) {
+        "$baseUrl/anime/page/$page?catalog_order=views"
+    } else {
+        "$baseUrl/anime?catalog_order=views"
+    }
+
+    override fun popularAnimeNextPageSelector() = NEXT_PAGE_SELECTOR
 
     // =============================== Latest ===============================
-    override fun latestUpdatesNextPageSelector() = "div.pagination > a.arrow_pag > i.fa-caret-right"
+    override fun latestUpdatesNextPageSelector() = NEXT_PAGE_SELECTOR
 
     // =============================== Search ===============================
     override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
@@ -65,28 +71,41 @@ abstract class AnimeQ : DooPlay() {
         ?: ""
 
     override fun animeDetailsParse(document: Document): SAnime {
-        val sheader = document.selectFirst("div.sheader")!!
+        val sheader = document.selectFirst("div.sheader")
         return SAnime.create().apply {
             setUrlWithoutDomain(document.location())
-            val posterImg = requireNotNull(sheader.selectFirst("div.poster > img"))
-            thumbnail_url = posterImg.getImageUrl()
-            title = posterImg.attr("alt").ifEmpty {
-                sheader.selectFirst("div.data > h1")?.text() ?: ""
-            }.trim()
+            val posterImg = sheader?.selectFirst("div.poster > img")
+                ?: document.selectFirst("div.poster > img, div.single-poster img, img[itemprop=image]")
+            thumbnail_url = posterImg?.getImageUrl()?.takeIf(String::isNotBlank)
+                ?: document.selectFirst("meta[property=og:image]")?.let {
+                    it.attr("abs:content").ifBlank { it.attr("content") }
+                }?.takeIf(String::isNotBlank)
+            title = posterImg?.attr("alt")?.trim().orEmpty()
+                .ifEmpty { sheader?.selectFirst("div.data > h1, h1")?.text()?.trim().orEmpty() }
+                .ifEmpty { document.selectFirst("h1[itemprop=name], h1")?.text()?.trim().orEmpty() }
+                .ifEmpty { document.selectFirst("meta[property=og:title]")?.attr("content")?.trim().orEmpty() }
+                .ifEmpty { document.title().trim() }
 
-            genre = sheader.select("div.data div.sgeneros > a")
-                .eachText()
-                .joinToString()
+            val genreElements = sheader?.select("div.data div.sgeneros > a")
+                ?.takeIf { it.isNotEmpty() }
+                ?: document.select("div.sgeneros > a").takeIf { it.isNotEmpty() }
+                ?: document.select("div#single a[rel=tag][href*=/genre/]")
+            genre = genreElements.eachText().distinct().joinToString()
 
-            val info = document.selectFirst("div#info") ?: return@apply
+            val info = document.selectFirst("div#info")
             description = buildString {
                 append(document.getDescription())
-                appendLine()
-                append(document.getAlternativeTitle())
-                additionalInfoItems.forEach { item ->
-                    info.getInfo(item)?.let { value -> append(value) }
+                val altTitle = document.getAlternativeTitle()
+                if (altTitle.isNotEmpty()) {
+                    appendLine()
+                    append(altTitle)
                 }
-            }
+                if (info != null) {
+                    additionalInfoItems.forEach { item ->
+                        info.getInfo(item)?.let(::append)
+                    }
+                }
+            }.trim()
         }
     }
 
@@ -258,6 +277,8 @@ abstract class AnimeQ : DooPlay() {
     )
 
     companion object {
+        const val POPULAR_ANIME_SELECTOR = "div#archive-content > article.item"
+        const val NEXT_PAGE_SELECTOR = "div.pagination > a.arrow_pag > i.fa-caret-right"
         private val REGEX_QUALITY by lazy { Regex("""(\d+)p""") }
         private val REGEX_IMAGE_SIZE_SUFFIX by lazy {
             Regex("""-\d+x\d+(?=\.[A-Za-z0-9]+$)""")
