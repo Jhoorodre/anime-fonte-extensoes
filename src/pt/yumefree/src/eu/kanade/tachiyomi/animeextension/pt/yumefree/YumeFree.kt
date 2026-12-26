@@ -2,7 +2,9 @@ package eu.kanade.tachiyomi.animeextension.pt.yumefree
 
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.abyssextractor.AbyssExtractor
 import aniyomi.lib.bloggerextractor.BloggerExtractor
+import aniyomi.lib.okruextractor.OkruExtractor
 import aniyomi.lib.vidmolyextractor.VidMolyExtractor
 import eu.kanade.tachiyomi.animeextension.pt.yumefree.extractors.VidaraExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -22,6 +24,8 @@ import keiyoushi.annotation.Source
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -29,6 +33,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -198,52 +203,34 @@ abstract class YumeFree :
 
     override fun episodeListParse(response: Response): List<SEpisode> {
         val doc = getRealAnimeDoc(response.asJsoup())
-        val seasons = doc.select("div#seasons div.se-c")
+        val hasSeasons = doc.selectFirst("div#seasons div.se-c") != null
+        val parsed = extractEpisodes(doc, baseUrl) { parseDate(it) }
 
-        if (seasons.isEmpty()) {
-            val episodes = doc.select(episodeListSelector()).map { episodeFromElement(it, "1") }
-            return if (episodes.isNotEmpty()) {
-                episodes.reversed()
-            } else {
-                listOf(
-                    SEpisode.create().apply {
-                        name = "Filme"
-                        episode_number = 1F
-                        setUrlWithoutDomain(doc.location())
-                    },
-                )
+        if (parsed.isNotEmpty()) {
+            return parsed.map { ep ->
+                SEpisode.create().apply {
+                    name = ep.name
+                    episode_number = ep.episodeNumber
+                    date_upload = ep.dateUpload
+                    setUrlWithoutDomain(ep.url)
+                }
             }
         }
 
-        val allEpisodes = mutableListOf<SEpisode>()
-        for (season in seasons) {
-            val seasonNum = season.selectFirst("span.se-t")?.text()?.trim() ?: "1"
-            val seasonEps = season.select(episodeListSelector()).map {
-                episodeFromElement(it, seasonNum)
-            }
-            allEpisodes.addAll(seasonEps)
-        }
+        if (hasSeasons) return emptyList()
 
-        return allEpisodes.reversed()
+        return listOf(
+            SEpisode.create().apply {
+                name = "Filme"
+                episode_number = 1F
+                setUrlWithoutDomain(doc.location())
+            },
+        )
     }
 
-    override fun episodeListSelector(): String = "div#seasons ul.episodios > li, ul.episodios > li"
+    override fun episodeListSelector(): String = EPISODE_LIST_SELECTOR
 
-    override fun episodeFromElement(element: Element): SEpisode = episodeFromElement(element, "1")
-
-    private fun episodeFromElement(element: Element, seasonName: String): SEpisode = SEpisode.create().apply {
-        val epNumStr = element.selectFirst("div.numerando")?.text()?.trim() ?: "0"
-        val epNum = REGEX_EP_NUM.find(epNumStr)?.groupValues?.last()?.toFloatOrNull() ?: 0F
-        val link = element.selectFirst("div.episodiotitle a[href*='/episodes/'], a[href*='/episodes/']")!!
-        val epTitle = link.text().trim()
-        val dateText = element.selectFirst("span.date")?.text()?.trim()
-
-        val cleanEpNum = epNumStr.substringAfter("-").trim()
-        episode_number = epNum
-        name = "Temp. $seasonName - Ep. $cleanEpNum - $epTitle"
-        date_upload = parseDate(dateText)
-        setUrlWithoutDomain(link.attr("href"))
-    }
+    override fun episodeFromElement(element: Element): SEpisode = throw UnsupportedOperationException()
 
     private fun parseDate(dateStr: String?): Long {
         if (dateStr.isNullOrBlank()) return 0L
@@ -255,6 +242,8 @@ abstract class YumeFree :
     private val vidaraExtractor by lazy { VidaraExtractor(client, headers) }
     private val vidmolyExtractor by lazy { VidMolyExtractor(client, headers) }
     private val bloggerExtractor by lazy { BloggerExtractor(client) }
+    private val abyssExtractor by lazy { AbyssExtractor(client, headers) }
+    private val okruExtractor by lazy { OkruExtractor(client, headers) }
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
         val targetUrl = if (episode.url.startsWith("http")) episode.url else baseUrl + episode.url
@@ -284,19 +273,22 @@ abstract class YumeFree :
             ?: return emptyList()
         val embedUrl = getPlayerEmbedUrl(data).takeIf(String::isNotBlank) ?: return emptyList()
 
-        val videos = mutableListOf<Video>()
-        when {
-            embedUrl.contains("vidara.to") || embedUrl.contains("morningmarkets.ink") -> {
-                videos.addAll(vidaraExtractor.videosFromUrl(embedUrl, data.title))
+        val videos = when (classifyEmbedHost(embedUrl)) {
+            EmbedHost.ABYSS -> withContext(Dispatchers.IO) {
+                abyssExtractor.videosFromUrl(embedUrl, "${data.title} - ")
             }
-            embedUrl.contains("vidmoly") -> {
-                videos.addAll(vidmolyExtractor.videosFromUrl(embedUrl))
+            EmbedHost.OKRU -> withContext(Dispatchers.IO) {
+                okruExtractor.videosFromUrl(embedUrl, data.title)
             }
-            embedUrl.contains("blogger.com") -> {
-                videos.addAll(bloggerExtractor.videosFromUrl(embedUrl, headers))
-            }
-            else -> {
-                videos.add(Video(videoUrl = embedUrl, videoTitle = data.title, headers = headers))
+            EmbedHost.VIDARA -> vidaraExtractor.videosFromUrl(embedUrl, data.title)
+            EmbedHost.VIDMOLY -> vidmolyExtractor.videosFromUrl(embedUrl)
+            EmbedHost.BLOGGER -> bloggerExtractor.videosFromUrl(embedUrl, headers)
+            EmbedHost.UNKNOWN -> {
+                if (isDirectStreamUrl(embedUrl)) {
+                    listOf(Video(videoUrl = embedUrl, videoTitle = data.title, headers = headers))
+                } else {
+                    emptyList()
+                }
             }
         }
         return videos.sortVideos()
@@ -392,6 +384,7 @@ abstract class YumeFree :
     }
 
     companion object {
+        internal const val EPISODE_LIST_SELECTOR = "ul.episodios > li:not(.none)"
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
 
@@ -409,6 +402,76 @@ abstract class YumeFree :
         }
         private val REGEX_IMAGE_SIZE_SUFFIX by lazy {
             Regex("""-\d+x\d+(?=\.[A-Za-z0-9]+$)""")
+        }
+        private val REGEX_VIDMOLY_HOST by lazy {
+            Regex("""(^|\.)vidmoly\.[a-z]+$""")
+        }
+
+        internal fun classifyEmbedHost(embedUrl: String): EmbedHost {
+            val host = embedUrl.toHttpUrlOrNull()?.host?.lowercase() ?: return EmbedHost.UNKNOWN
+            return when {
+                AbyssExtractor.isAbyssHost(host) -> EmbedHost.ABYSS
+                host == "ok.ru" || host.endsWith(".ok.ru") ||
+                    host == "odnoklassniki.ru" || host.endsWith(".odnoklassniki.ru") -> EmbedHost.OKRU
+                host == "vidara.to" || host.endsWith(".vidara.to") ||
+                    host == "morningmarkets.ink" || host.endsWith(".morningmarkets.ink") -> EmbedHost.VIDARA
+                REGEX_VIDMOLY_HOST.containsMatchIn(host) -> EmbedHost.VIDMOLY
+                host == "blogger.com" || host.endsWith(".blogger.com") -> EmbedHost.BLOGGER
+                else -> EmbedHost.UNKNOWN
+            }
+        }
+
+        internal fun isDirectStreamUrl(url: String): Boolean {
+            val path = url.toHttpUrlOrNull()?.encodedPath?.lowercase() ?: return false
+            return path.endsWith(".m3u8") || path.endsWith(".mp4") || path.endsWith(".mkv")
+        }
+
+        internal fun extractEpisodes(
+            doc: Document,
+            baseUrl: String,
+            parseDate: (String?) -> Long = { 0L },
+        ): List<ParsedEpisode> {
+            val seasons = doc.select("div#seasons div.se-c")
+            val result = mutableListOf<ParsedEpisode>()
+
+            if (seasons.isEmpty()) {
+                for (element in doc.select(EPISODE_LIST_SELECTOR)) {
+                    parseEpisodeElement(element, "1", baseUrl, parseDate)?.let(result::add)
+                }
+            } else {
+                for (season in seasons) {
+                    val seasonNum = season.selectFirst("span.se-t")?.text()?.trim() ?: "1"
+                    for (element in season.select(EPISODE_LIST_SELECTOR)) {
+                        parseEpisodeElement(element, seasonNum, baseUrl, parseDate)?.let(result::add)
+                    }
+                }
+            }
+
+            return result.reversed()
+        }
+
+        private fun parseEpisodeElement(
+            element: Element,
+            seasonName: String,
+            baseUrl: String,
+            parseDate: (String?) -> Long,
+        ): ParsedEpisode? {
+            val link = element.selectFirst("div.episodiotitle a[href*='/episodes/'], a[href*='/episodes/']")
+                ?: return null
+            val href = link.attr("abs:href").ifBlank { link.attr("href") }
+            val relativeUrl = href.removePrefix(baseUrl.trimEnd('/')).ifBlank { return null }
+            val epNumStr = element.selectFirst("div.numerando")?.text()?.trim() ?: "0"
+            val epNum = REGEX_EP_NUM.find(epNumStr)?.groupValues?.last()?.toFloatOrNull() ?: 0F
+            val cleanEpNum = epNumStr.substringAfter("-").trim()
+            val epTitle = link.text().trim()
+            val dateText = element.selectFirst("span.date")?.text()?.trim()
+
+            return ParsedEpisode(
+                name = "Temp. $seasonName - Ep. $cleanEpNum - $epTitle",
+                episodeNumber = epNum,
+                url = relativeUrl,
+                dateUpload = parseDate(dateText),
+            )
         }
 
         private val GENRES = arrayOf(
@@ -445,5 +508,21 @@ abstract class YumeFree :
     @Serializable
     data class DooPlayPlayerDto(
         @SerialName("embed_url") val embedUrl: String = "",
+    )
+
+    internal enum class EmbedHost {
+        ABYSS,
+        OKRU,
+        VIDARA,
+        VIDMOLY,
+        BLOGGER,
+        UNKNOWN,
+    }
+
+    internal data class ParsedEpisode(
+        val name: String,
+        val episodeNumber: Float,
+        val url: String,
+        val dateUpload: Long,
     )
 }
