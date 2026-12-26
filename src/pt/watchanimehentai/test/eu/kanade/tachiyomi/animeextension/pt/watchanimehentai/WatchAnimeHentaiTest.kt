@@ -164,6 +164,18 @@ class WatchAnimeHentaiTest {
         </body></html>
     """.trimIndent()
 
+    // Captured from /players/blogger/?padrao=...
+    private val bloggerPlayerHtml = """
+        <!DOCTYPE html>
+        <html>
+        <body>
+            <div class="main">
+                <iframe src="https://www.blogger.com/video.g?token=FAKE_BLOGGER_TOKEN" width="100%" height="100%"></iframe>
+            </div>
+        </body>
+        </html>
+    """.trimIndent()
+
     @Test
     fun buildsExpectedUrlsForCatalogLatestSearchAndFilters() {
         assertEquals("$baseUrl/pt/lista-de-hentai/", WatchAnimeHentaiParser.buildCatalogUrl(baseUrl, 1))
@@ -228,6 +240,7 @@ class WatchAnimeHentaiTest {
         val detDoc = Jsoup.parseBodyFragment(detailsHtml, "$baseUrl/pt/info/harem-shima-e-youkoso/")
         val details = WatchAnimeHentaiParser.parseAnimeDetails(detDoc, "/pt/info/harem-shima-e-youkoso/")
         assertEquals("Harem Shima e Youkoso", details.title)
+        assertEquals("https://www.watchanimehentai.com/cdn/images/posters/harem-shima-e-youkoso.jpg", details.thumbnailUrl)
         assertEquals(listOf("Aventura", "Harém"), details.genres)
         assertEquals("Collaboration Works", details.author)
         assertEquals("Um grupo de estudantes é levado para uma ilha misteriosa.", details.description)
@@ -274,6 +287,39 @@ class WatchAnimeHentaiTest {
 
         val crossSite = WatchAnimeHentaiParser.embedHeadersFor("https://www.hentaitube.online/players_sites/mt/hd.php?idplay=FAKE1", baseUrl, baseHeaders)
         assertEquals("cross-site", crossSite["Sec-Fetch-Site"])
+    }
+
+    @Test
+    fun extractsBloggerIframeUrlAndIgnoresNonBloggerSources() {
+        val bloggerDoc = Jsoup.parseBodyFragment(bloggerPlayerHtml, "$baseUrl/players/blogger/?padrao=FAKE_BR")
+        assertEquals(
+            "https://www.blogger.com/video.g?token=FAKE_BLOGGER_TOKEN",
+            WatchAnimeHentaiParser.extractBloggerIframeUrl(bloggerDoc),
+        )
+
+        val lazyDoc = Jsoup.parseBodyFragment(
+            """<html><body><iframe data-src="//www.blogger.com/video.g?token=LAZY_TOKEN"></iframe></body></html>""",
+            "",
+        )
+        assertEquals(
+            "https://www.blogger.com/video.g?token=LAZY_TOKEN",
+            WatchAnimeHentaiParser.extractBloggerIframeUrl(lazyDoc),
+        )
+
+        val nonBloggerDoc = Jsoup.parseBodyFragment(
+            """<html><body><iframe src="https://notblogger.com/video.g?token=BAD"></iframe></body></html>""",
+            "$baseUrl/players/blogger/",
+        )
+        assertNull(WatchAnimeHentaiParser.extractBloggerIframeUrl(nonBloggerDoc))
+
+        val p2Doc = Jsoup.parseBodyFragment(p2PlayerHtml, "$baseUrl/players/p2/?padrao=FAKE_BR")
+        assertNull(WatchAnimeHentaiParser.extractBloggerIframeUrl(p2Doc))
+
+        assertTrue(WatchAnimeHentaiParser.isBloggerUrl("https://www.blogger.com/video.g?token=ABC"))
+        assertTrue(WatchAnimeHentaiParser.isBloggerUrl("https://blogger.com/video.g?token=ABC"))
+        assertTrue(WatchAnimeHentaiParser.isBloggerUrl("//www.blogger.com/video.g?token=ABC"))
+        assertFalse(WatchAnimeHentaiParser.isBloggerUrl("https://notblogger.com/video.g?token=ABC"))
+        assertFalse(WatchAnimeHentaiParser.isBloggerUrl("$baseUrl/players/blogger/?padrao=FAKE_BR"))
     }
 
     @Test

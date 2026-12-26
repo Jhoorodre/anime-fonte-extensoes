@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "WatchAnimeHentai"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
@@ -34,6 +34,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":lib:bloggerextractor"))
     testImplementation(libs.junit)
     testImplementation(libs.bundles.common)
     testImplementation(project(":extensions-lib"))

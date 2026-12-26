@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.pt.watchanimehentai
 
+import aniyomi.lib.bloggerextractor.BloggerExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -33,6 +34,8 @@ abstract class WatchAnimeHentai : AniSource() {
             .followRedirects(false)
             .build()
     }
+
+    private val bloggerExtractor by lazy { BloggerExtractor(client) }
 
     // ============================== Catalog ===============================
 
@@ -138,6 +141,11 @@ abstract class WatchAnimeHentai : AniSource() {
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val isPreferred = hoster.internalData == INTERNAL_BR_TAG
+        if (WatchAnimeHentaiParser.isBloggerUrl(hoster.hosterUrl)) {
+            return extractBloggerVideos(hoster.hosterUrl, hoster.hosterName, isPreferred)
+        }
+
         val embedHeaders = WatchAnimeHentaiParser.embedHeadersFor(hoster.hosterUrl, baseUrl, headers)
         val document = client.get(
             url = hoster.hosterUrl,
@@ -145,10 +153,14 @@ abstract class WatchAnimeHentai : AniSource() {
             cacheControl = CacheControl.FORCE_NETWORK,
         ).useAsJsoup()
 
+        val bloggerUrl = WatchAnimeHentaiParser.extractBloggerIframeUrl(document)
+        if (bloggerUrl != null) {
+            return extractBloggerVideos(bloggerUrl, hoster.hosterName, isPreferred)
+        }
+
         val sources = WatchAnimeHentaiParser.parsePlayerSources(document)
         if (sources.isEmpty()) return emptyList()
 
-        val isPreferred = hoster.internalData == INTERNAL_BR_TAG
         return sources.map { source ->
             val resolvedUrl = resolveSourceUrl(source.url)
             val title = listOfNotNull(
@@ -162,6 +174,18 @@ abstract class WatchAnimeHentai : AniSource() {
                 preferred = isPreferred,
             )
         }
+    }
+
+    private suspend fun extractBloggerVideos(
+        bloggerUrl: String,
+        hosterName: String,
+        isPreferred: Boolean,
+    ): List<Video> = bloggerExtractor.videosFromUrl(
+        url = bloggerUrl,
+        headers = headers,
+        suffix = hosterName,
+    ).map { video ->
+        video.copy(preferred = isPreferred)
     }
 
     private suspend fun resolveSourceUrl(url: String): String {

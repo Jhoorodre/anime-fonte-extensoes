@@ -230,6 +230,26 @@ internal object WatchAnimeHentaiParser {
         return base?.resolve(cleaned)?.toString() ?: cleaned
     }
 
+    fun isBloggerUrl(url: String): Boolean {
+        val normalized = if (url.startsWith("//")) "https:$url" else url
+        val host = normalized.toHttpUrlOrNull()?.host ?: return false
+        return host.equals("blogger.com", ignoreCase = true) ||
+            host.endsWith(".blogger.com", ignoreCase = true)
+    }
+
+    fun extractBloggerIframeUrl(document: Document): String? {
+        for (iframe in document.select("iframe[src], iframe[data-src]")) {
+            val rawUrl = iframe.absUrl("src")
+                .ifEmpty { iframe.absUrl("data-src") }
+                .ifEmpty { iframe.attr("src").trim() }
+                .ifEmpty { iframe.attr("data-src").trim() }
+            if (rawUrl.isBlank()) continue
+            val normalized = if (rawUrl.startsWith("//")) "https:$rawUrl" else rawUrl
+            if (isBloggerUrl(normalized)) return normalized
+        }
+        return null
+    }
+
     fun isP2RedirectUrl(url: String): Boolean = "/players/p2/p2.php" in url
 
     private fun hosterSortRank(name: String, isBr: Boolean): Int {
