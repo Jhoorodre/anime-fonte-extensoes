@@ -30,13 +30,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.parser.Parser
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
 @Source
 abstract class AnimesHD : DooPlay() {
-    override val fetchGenres = false
+    override val fetchGenres = true
     override val prefQualityKey: String get() = "quality_selection"
     override val prefQualityDefault: String get() = "best"
     override val videoSortPrefKey: String get() = prefQualityKey
@@ -47,7 +48,7 @@ abstract class AnimesHD : DooPlay() {
 
     // The site has a full archive but no public popularity ranking.
     override fun popularAnimeUrl(page: Int): String = pageUrl("animes", page)
-    override fun popularAnimeSelector() = "#archive-content article.item.tvshows > .poster"
+    override fun popularAnimeSelector() = CATALOG_SELECTOR
     override fun popularAnimeNextPageSelector() = ".pagination a:has(#nextpagination), .resppages a:has(.fa-chevron-right)"
     override fun latestUpdatesNextPageSelector() = popularAnimeNextPageSelector()
     override fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
@@ -77,12 +78,28 @@ abstract class AnimesHD : DooPlay() {
             .also { debug("search items=${it.animes.size} next=${it.hasNextPage}") }
     }
 
-    @Volatile private var genres: Array<Pair<String, String>> = emptyArray()
+    @Volatile private var genresLoaded = false
+
+    @Volatile private var genres: Array<Pair<String, String>> = DEFAULT_GENRES
+
+    override fun genresListUrl(): String = "$baseUrl/wp-json/wp/v2/genres?per_page=100"
+
+    override suspend fun fetchGenresList() {
+        if (genresLoaded) return
+        val body = client.newCall(GET(genresListUrl(), headers)).awaitSuccess().use { it.body.string() }
+        val fetched = parseGenresJson(body)
+        if (fetched.isNotEmpty()) {
+            genres = mergeGenres(genres, fetched)
+            genresLoaded = true
+            debug("genres fetched=${fetched.size} total=${genres.size}")
+        }
+    }
+
     override fun getFilterList() = AnimeFilterList(
         AnimeFilter.Header("A busca por nome ignora o gênero."),
         GenreFilter(arrayOf("Todos" to "") + genres),
     )
-    private class GenreFilter(values: Array<Pair<String, String>>) : UriPartFilter("Gênero", values)
+    internal class GenreFilter(values: Array<Pair<String, String>>) : UriPartFilter("Gênero", values)
 
     override fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
         val header = document.selectFirst(".sheader") ?: error("Detalhes não encontrados")
@@ -105,8 +122,12 @@ abstract class AnimesHD : DooPlay() {
             "completo", "finalizado", "concluído" -> SAnime.COMPLETED
             else -> SAnime.UNKNOWN
         }
-        val discovered = document.select("a[href*=/generos/]").map { it.text() to it.absUrl("href").toHttpUrl().encodedPath }
-        genres = (genres.toList() + discovered).distinctBy { it.second }.sortedBy { it.first }.toTypedArray()
+        val discovered = document.select("a[href*=/generos/]").mapNotNull { link ->
+            val path = link.absUrl("href").toHttpUrlOrNull()?.encodedPath ?: return@mapNotNull null
+            val name = link.text().trim()
+            if (name.isBlank() || path == "/generos/") null else name to path
+        }
+        genres = mergeGenres(genres, discovered)
         debug("details cover=${thumbnail_url != null} genres=${header.select(".sgeneros a").size}")
     }
 
@@ -212,7 +233,62 @@ abstract class AnimesHD : DooPlay() {
 
     @Serializable private class PlayerOption(val post: String, val type: String, val nume: String, val label: String, val referer: String)
 
+    @Serializable internal class GenreTerm(
+        val name: String,
+        val slug: String,
+        val count: Int = 0,
+        val link: String = "",
+    )
+
     companion object {
+        // Matches #archive-content.items.full on /animes/ and div.items.full on /generos/<slug>/,
+        // while excluding #featured-titles.items.featured.
+        internal const val CATALOG_SELECTOR = "div.items.full article.item.tvshows > .poster"
+
+        private val genreJson = Json { ignoreUnknownKeys = true }
+
+        internal val DEFAULT_GENRES: Array<Pair<String, String>> = arrayOf(
+            "Action & Adventure" to "/generos/action-adventure/",
+            "Animação" to "/generos/animacao/",
+            "Aventura" to "/generos/aventura/",
+            "Ação" to "/generos/acao/",
+            "Ação & Aventura" to "/generos/acao-aventura/",
+            "Comédia" to "/generos/comedia/",
+            "Crime" to "/generos/crime/",
+            "Drama" to "/generos/drama/",
+            "Família" to "/generos/familia/",
+            "Fantasia" to "/generos/fantasia/",
+            "Histórico" to "/generos/historico/",
+            "Kids" to "/generos/kids/",
+            "Mistério" to "/generos/misterio/",
+            "Samurai" to "/generos/samurai/",
+            "Sci-Fi & Fantasia" to "/generos/sci-fi-fantasia/",
+            "Sci-Fi & Fantasy" to "/generos/sci-fi-fantasy/",
+            "Shounen" to "/generos/shounen/",
+            "War & Politics" to "/generos/war-politics/",
+        )
+
+        internal fun parseGenresJson(body: String): List<Pair<String, String>> = parseGenres(genreJson.decodeFromString<List<GenreTerm>>(body))
+
+        internal fun parseGenres(terms: List<GenreTerm>): List<Pair<String, String>> = terms.mapNotNull { term ->
+            val name = Parser.unescapeEntities(term.name, false).trim()
+            val slug = term.slug.trim().trim('/')
+            if (name.isBlank() || slug.isBlank() || term.count <= 0) return@mapNotNull null
+            val path = term.link.toHttpUrlOrNull()?.encodedPath
+                ?.takeIf { it.startsWith("/generos/") && it != "/generos/" }
+                ?: "/generos/$slug/"
+            name to path
+        }
+
+        internal fun mergeGenres(
+            existing: Array<Pair<String, String>>,
+            discovered: List<Pair<String, String>>,
+        ): Array<Pair<String, String>> = (existing.toList() + discovered)
+            .filter { it.first.isNotBlank() && it.second.startsWith("/generos/") && it.second != "/generos/" }
+            .distinctBy { it.second }
+            .sortedBy { it.first }
+            .toTypedArray()
+
         private fun debug(message: String) {
             if (BuildConfig.DEBUG) Log.d("ANIMESHD_DEBUG", message)
         }
