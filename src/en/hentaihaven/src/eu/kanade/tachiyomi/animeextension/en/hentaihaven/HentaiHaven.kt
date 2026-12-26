@@ -215,9 +215,7 @@ abstract class HentaiHaven :
             .distinctBy { it.url }
     }
 
-    private fun parseDateString(raw: String): Long = synchronized(DATE_FORMATS) {
-        DATE_FORMATS.firstNotNullOfOrNull { it.tryParse(raw).takeIf { t -> t != 0L } } ?: 0L
-    }
+    private fun parseDateString(raw: String): Long = parseDate(raw)
 
     // ============================ Videos =============================
 
@@ -372,16 +370,35 @@ abstract class HentaiHaven :
             else -> "Episode"
         }
 
-        private const val NEXT_PAGE_SELECTOR =
-            "nav[aria-label='Archive pages'] a[rel=next]:not([aria-disabled=true])"
+        internal const val NEXT_PAGE_SELECTOR =
+            "nav a[rel=next]:not([aria-disabled=true])"
         private val LOCALE_PREFIX_REGEX = Regex("""^/(?:pt|es|de|ru)(?=/|$)""")
         private val EPISODE_NUMBER_REGEX = Regex("""^(\d+(?:\.\d+)?)(-.+)?$""")
         private val EPISODE_SUFFIX_REGEX = Regex("""/episode-[^/]+/?$""")
+        private val PT_MONTH_DOT_REGEX = Regex("""(\sde\s[a-zç]{3})\.(\sde\s\d{4})$""", RegexOption.IGNORE_CASE)
+        private val PT_MONTH_NO_DOT_REGEX = Regex("""(\sde\s[a-zç]{3})(\sde\s\d{4})$""", RegexOption.IGNORE_CASE)
         private const val DATA_SEPARATOR = "\n"
+        private val PT_BR = Locale.forLanguageTag("pt-BR")
         private val DATE_FORMATS = listOf(
             SimpleDateFormat("MMMM d, yyyy", Locale.ENGLISH),
             SimpleDateFormat("MMM d, yyyy", Locale.ENGLISH),
             SimpleDateFormat("dd/MM/yyyy", Locale.ROOT),
+            SimpleDateFormat("d 'de' MMM'.' 'de' yyyy", PT_BR),
+            SimpleDateFormat("d 'de' MMM 'de' yyyy", PT_BR),
+            SimpleDateFormat("d 'de' MMMM 'de' yyyy", PT_BR),
         )
+
+        internal fun parseDate(raw: String): Long = synchronized(DATE_FORMATS) {
+            val trimmed = raw.trim()
+            DATE_FORMATS.firstNotNullOfOrNull { it.tryParse(trimmed).takeIf { t -> t != 0L } }?.let { return it }
+            val normalizedWithDot = trimmed.replace(PT_MONTH_NO_DOT_REGEX, "$1.$2")
+            val normalizedWithoutDot = trimmed.replace(PT_MONTH_DOT_REGEX, "$1$2")
+            val fallbacks = listOf(trimmed.lowercase(PT_BR), normalizedWithDot, normalizedWithoutDot)
+                .filter { it != trimmed }
+                .distinct()
+            fallbacks.firstNotNullOfOrNull { candidate ->
+                DATE_FORMATS.firstNotNullOfOrNull { it.tryParse(candidate).takeIf { t -> t != 0L } }
+            } ?: 0L
+        }
     }
 }

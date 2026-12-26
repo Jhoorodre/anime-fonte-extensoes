@@ -2,9 +2,13 @@ package eu.kanade.tachiyomi.animeextension.en.hentaihaven
 
 import eu.kanade.tachiyomi.animeextension.en.hentaihaven.extractors.OctopusExtractor
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
 
 class HentaiHavenTest {
 
@@ -87,5 +91,58 @@ class HentaiHavenTest {
         assertEquals(1, tracks.size)
         assertEquals("English", tracks[0].lang)
         assertTrue(tracks[0].url.endsWith("/s/en.vtt"))
+    }
+
+    @Test
+    fun `NEXT_PAGE_SELECTOR matches localized Portuguese and English pagination and ignores disabled next link`() {
+        val ptActive = Jsoup.parse(
+            """
+            <nav aria-label="Páginas de arquivo">
+                <span>Página 1 de 54</span>
+                <a rel="next" aria-disabled="false" href="/pt/browse/trending/page/2/">Próxima</a>
+            </nav>
+            """.trimIndent(),
+        )
+        assertNotNull(ptActive.selectFirst(HentaiHaven.NEXT_PAGE_SELECTOR))
+
+        val ptDisabled = Jsoup.parse(
+            """
+            <nav aria-label="Páginas de arquivo">
+                <span>Página 54 de 54</span>
+                <a rel="next" aria-disabled="true" href="/pt/browse/trending/page/55/">Próxima</a>
+            </nav>
+            """.trimIndent(),
+        )
+        assertNull(ptDisabled.selectFirst(HentaiHaven.NEXT_PAGE_SELECTOR))
+
+        val enActive = Jsoup.parse(
+            """
+            <nav aria-label="Archive pages">
+                <a rel="next" aria-disabled="false" href="/browse/trending/page/2/">Next</a>
+            </nav>
+            """.trimIndent(),
+        )
+        assertNotNull(enActive.selectFirst(HentaiHaven.NEXT_PAGE_SELECTOR))
+    }
+
+    @Test
+    fun `parseDate parses Portuguese abbreviated and full dates alongside English and numeric formats`() {
+        assertDate(2026, Calendar.NOVEMBER, 23, HentaiHaven.parseDate("23 de nov. de 2026"))
+        assertDate(2026, Calendar.SEPTEMBER, 25, HentaiHaven.parseDate("25 de set. de 2026"))
+        assertDate(2026, Calendar.NOVEMBER, 23, HentaiHaven.parseDate("23 de nov de 2026"))
+        assertDate(2026, Calendar.NOVEMBER, 23, HentaiHaven.parseDate("23 de Nov. de 2026"))
+        assertDate(2026, Calendar.NOVEMBER, 23, HentaiHaven.parseDate("23 de novembro de 2026"))
+        assertDate(2026, Calendar.NOVEMBER, 23, HentaiHaven.parseDate("November 23, 2026"))
+        assertDate(2026, Calendar.SEPTEMBER, 25, HentaiHaven.parseDate("Sep 25, 2026"))
+        assertDate(2026, Calendar.SEPTEMBER, 25, HentaiHaven.parseDate("25/09/2026"))
+        assertEquals(0L, HentaiHaven.parseDate("not a date"))
+    }
+
+    private fun assertDate(expectedYear: Int, expectedMonth: Int, expectedDay: Int, millis: Long) {
+        assertTrue("Expected positive timestamp, got $millis", millis > 0L)
+        val cal = Calendar.getInstance().apply { timeInMillis = millis }
+        assertEquals(expectedYear, cal.get(Calendar.YEAR))
+        assertEquals(expectedMonth, cal.get(Calendar.MONTH))
+        assertEquals(expectedDay, cal.get(Calendar.DAY_OF_MONTH))
     }
 }
