@@ -198,7 +198,7 @@ abstract class Q1N : DooPlay() {
             "filemoon" in lower -> "Filemoon"
             "mixdrop" in lower -> "MixDrop"
             "streamtape" in lower -> "StreamTape"
-            "noa" in lower || "mdplayer" in lower || "/antivirus2/" in url || "/antivirus3/" in url || "alibabacdn.net" in url ->
+            "noa" in lower || "mdplayer" in lower || "/antivirus2/" in url || "/antivirus3/" in url || "alibabacdn.net" in url || "player.booonceivu.shop" in url ->
                 "EmbedPlayer"
             "doflix.net" in url -> "EmbedPlayer"
             "/player/" in url || "blogger.com" in url -> "Blogger"
