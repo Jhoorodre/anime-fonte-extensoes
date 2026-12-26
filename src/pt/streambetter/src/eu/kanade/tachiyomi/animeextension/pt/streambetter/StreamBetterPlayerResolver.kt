@@ -93,7 +93,9 @@ internal object StreamBetterStreamExtractor {
 
 internal class StreamBetterPlayerResolver(
     @Suppress("unused") private val client: OkHttpClient,
+    baseUrl: String = DEFAULT_BASE_URL,
 ) {
+    private val wrapperUrl = wrapperUrlFor(baseUrl)
     private val context by lazy { Injekt.get<Application>().applicationContext }
 
     @Volatile
@@ -246,7 +248,7 @@ internal class StreamBetterPlayerResolver(
             view.webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     val url = request.url.toString()
-                    if (url == WRAPPER_URL) {
+                    if (url == wrapperUrl) {
                         return WebResourceResponse(
                             "text/html",
                             "utf-8",
@@ -274,7 +276,7 @@ internal class StreamBetterPlayerResolver(
                 }
             }
             Log.d(TAG, "load url=${embedUrl.take(200)} ua=${ua.take(120)}")
-            view.loadUrl(WRAPPER_URL)
+            view.loadUrl(wrapperUrl)
             handler.postDelayed(
                 Runnable {
                     if (!finished.get()) {
@@ -319,7 +321,10 @@ internal class StreamBetterPlayerResolver(
 
     companion object {
         private const val TAG = "STREAMBETTER_RESOLVER"
-        private const val WRAPPER_URL = "https://streambetter.me/__sb_embed_wrapper"
+        internal const val DEFAULT_BASE_URL = "https://streambetter.homes"
+        private const val WRAPPER_PATH = "/__sb_embed_wrapper"
+
+        internal fun wrapperUrlFor(baseUrl: String): String = "${baseUrl.trimEnd('/')}$WRAPPER_PATH"
         private const val RESOLVE_TIMEOUT_MS = 70_000L
         private const val POST_VERIFY_TIMEOUT_MS = 35_000L
         private const val MEDIA_SETTLE_MS = 2_500L

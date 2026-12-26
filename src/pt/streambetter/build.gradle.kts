@@ -6,13 +6,14 @@ plugins {
 
 yuzono {
     name = "StreamBetter"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "pt-BR"
-        baseUrl = "https://streambetter.me"
+        id = 4360771133054873328L
+        baseUrl = "https://streambetter.homes"
     }
 }
 

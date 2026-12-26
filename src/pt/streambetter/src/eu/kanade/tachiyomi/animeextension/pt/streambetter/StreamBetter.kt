@@ -41,7 +41,7 @@ abstract class StreamBetter :
             .set("Accept", "application/json, text/plain, */*")
             .build()
 
-    private val playerResolver by lazy { StreamBetterPlayerResolver(client) }
+    private val playerResolver by lazy { StreamBetterPlayerResolver(client, baseUrl) }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
@@ -85,7 +85,7 @@ abstract class StreamBetter :
             val body = client.newCall(
                 GET("$baseUrl/api/${kind.endpoint}?page=$page&limit=$PAGE_SIZE", jsonHeaders),
             ).awaitSuccess().use(::rawBody)
-            kind to StreamBetterParser.parseCatalog(body, kind, page)
+            kind to StreamBetterParser.parseCatalog(body, kind, page, baseUrl)
         }
         val items = interleave(pages.map { it.second.items }).distinctBy { it.tmdbId }
         val hasNext = pages.any { it.second.hasNextPage }
@@ -105,7 +105,7 @@ abstract class StreamBetter :
         val body = client.newCall(
             GET("$baseUrl/api/recents?page=$page&limit=$RECENTS_PAGE_SIZE", jsonHeaders),
         ).awaitSuccess().use(::rawBody)
-        val result = StreamBetterParser.parseRecents(body, kinds, ids)
+        val result = StreamBetterParser.parseRecents(body, kinds, ids, baseUrl)
         Log.d(TAG, "latest page=$page kinds=${kinds.map { it.name }} items=${result.items.size} hasNext=${result.hasNextPage}")
         return AnimesPage(result.items.map(::toSAnime), result.hasNextPage)
     }
@@ -124,7 +124,7 @@ abstract class StreamBetter :
         val body = client.newCall(
             GET("$baseUrl/api/search?q=$encoded", jsonHeaders),
         ).awaitSuccess().use(::rawBody)
-        val items = StreamBetterParser.parseSearch(body, kinds, ids)
+        val items = StreamBetterParser.parseSearch(body, kinds, ids, baseUrl)
         Log.d(TAG, "search q=${query.trim()} kinds=${kinds.map { it.name }} items=${items.size}")
         return AnimesPage(items.map(::toSAnime), false)
     }
@@ -141,7 +141,7 @@ abstract class StreamBetter :
 
     override fun animeDetailsParse(response: Response): SAnime {
         val path = response.request.url.encodedPath
-        val detail = StreamBetterParser.parseDetail(rawBody(response), path)
+        val detail = StreamBetterParser.parseDetail(rawBody(response), path, baseUrl)
         Log.d(TAG, "detail path=$path movie=${detail.isMovie} seasons=${detail.seasons.size} status=${detail.status}")
         return toSAnime(detail, path)
     }
@@ -152,7 +152,7 @@ abstract class StreamBetter :
         val firstResponse = client.newCall(GET("$baseUrl$path", headers)).awaitSuccess()
         val canonicalPath = firstResponse.request.url.encodedPath
         val firstHtml = rawBody(firstResponse)
-        val detail = StreamBetterParser.parseDetail(firstHtml, canonicalPath)
+        val detail = StreamBetterParser.parseDetail(firstHtml, canonicalPath, baseUrl)
         val episodes = if (detail.isMovie) {
             val moviePath = detail.watchUrl ?: "/filme/${detail.tmdbId ?: return emptyList()}"
             listOf(

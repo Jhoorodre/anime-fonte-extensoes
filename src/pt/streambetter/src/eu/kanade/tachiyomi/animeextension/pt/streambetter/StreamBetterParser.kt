@@ -85,11 +85,17 @@ internal object StreamBetterParser {
         isLenient = true
     }
 
-    private const val SITE_BASE = "https://streambetter.me"
+    internal const val SITE_BASE = "https://streambetter.homes"
     private const val TMDB_W500 = "https://image.tmdb.org/t/p/w500"
-    private const val FALLBACK_COVER = "$SITE_BASE/apple-touch-icon.png"
 
-    fun parseCatalog(body: String, kind: StreamBetterKind, page: Int): StreamBetterPage {
+    fun fallbackCover(siteBase: String = SITE_BASE): String = "${siteBase.trimEnd('/')}/apple-touch-icon.png"
+
+    fun parseCatalog(
+        body: String,
+        kind: StreamBetterKind,
+        page: Int,
+        siteBase: String = SITE_BASE,
+    ): StreamBetterPage {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
             ?: return StreamBetterPage(emptyList(), false)
         val titles = root["titles"] as? JsonArray ?: JsonArray(emptyList())
@@ -105,7 +111,7 @@ internal object StreamBetterParser {
             StreamBetterItem(
                 tmdbId = tmdbId,
                 title = title,
-                thumbnail = coverUrl(obj.str("poster_path")),
+                thumbnail = coverUrl(obj.str("poster_path"), siteBase),
                 kind = kind,
             )
         }.distinctBy { it.tmdbId }
@@ -118,7 +124,12 @@ internal object StreamBetterParser {
         return StreamBetterPage(items, hasNext)
     }
 
-    fun parseRecents(body: String, selectedKinds: Set<StreamBetterKind>, ids: StreamBetterIds): StreamBetterPage {
+    fun parseRecents(
+        body: String,
+        selectedKinds: Set<StreamBetterKind>,
+        ids: StreamBetterIds,
+        siteBase: String = SITE_BASE,
+    ): StreamBetterPage {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
             ?: return StreamBetterPage(emptyList(), false)
         val titles = root["titles"] as? JsonArray ?: JsonArray(emptyList())
@@ -132,7 +143,7 @@ internal object StreamBetterParser {
             StreamBetterItem(
                 tmdbId = tmdbId,
                 title = title,
-                thumbnail = coverUrl(obj.str("poster_path")),
+                thumbnail = coverUrl(obj.str("poster_path"), siteBase),
                 kind = kind,
             )
         }.distinctBy { it.tmdbId }
@@ -159,7 +170,12 @@ internal object StreamBetterParser {
         )
     }
 
-    fun parseSearch(body: String, selectedKinds: Set<StreamBetterKind>, ids: StreamBetterIds): List<StreamBetterItem> {
+    fun parseSearch(
+        body: String,
+        selectedKinds: Set<StreamBetterKind>,
+        ids: StreamBetterIds,
+        siteBase: String = SITE_BASE,
+    ): List<StreamBetterItem> {
         val array = runCatching { json.parseToJsonElement(body).jsonArray }.getOrNull() ?: return emptyList()
         return array.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
@@ -171,14 +187,18 @@ internal object StreamBetterParser {
             StreamBetterItem(
                 tmdbId = tmdbId,
                 title = title,
-                thumbnail = coverUrl(obj.str("poster_path")),
+                thumbnail = coverUrl(obj.str("poster_path"), siteBase),
                 kind = kind,
             )
         }.distinctBy { it.tmdbId }
     }
 
-    fun parseDetail(html: String, canonicalPath: String): StreamBetterDetail {
-        val doc = Jsoup.parse(html)
+    fun parseDetail(
+        html: String,
+        canonicalPath: String,
+        siteBase: String = SITE_BASE,
+    ): StreamBetterDetail {
+        val doc = Jsoup.parse(html, siteBase)
         val metaTitle = doc.selectFirst("meta[property=og:title]")?.attr("content").orEmpty()
         val title = doc.selectFirst(".titulo-info h1, h1")?.text()?.trim()
             ?.takeIf { it.isNotBlank() }
@@ -186,7 +206,7 @@ internal object StreamBetterParser {
         val ogImage = doc.selectFirst("meta[property=og:image]")?.attr("content").orEmpty()
         val poster = doc.selectFirst(".titulo-poster img[src], .titulo-hero img.titulo-poster[src], img.titulo-poster[src]")
             ?.attr("abs:src").orEmpty()
-        val thumbnail = coverUrl(ogImage.ifBlank { poster })
+        val thumbnail = coverUrl(ogImage.ifBlank { poster }, siteBase)
         val badge = doc.selectFirst(".badge")?.text().orEmpty()
         val watchElement = doc.selectFirst(".watch-btn[data-watch], button[data-watch], a[data-watch]")
         val watchUrl = watchElement?.attr("data-watch")?.trim()?.takeIf { it.startsWith("/") }
@@ -291,10 +311,10 @@ internal object StreamBetterParser {
         return primitive.intOrNull ?: primitive.contentOrNull?.toIntOrNull()
     }
 
-    private fun coverUrl(raw: String): String {
+    private fun coverUrl(raw: String, siteBase: String = SITE_BASE): String {
         val value = raw.trim()
         return when {
-            value.isBlank() -> FALLBACK_COVER
+            value.isBlank() -> fallbackCover(siteBase)
             value.startsWith("http://") || value.startsWith("https://") -> value
             else -> "$TMDB_W500/${value.trimStart('/')}"
         }

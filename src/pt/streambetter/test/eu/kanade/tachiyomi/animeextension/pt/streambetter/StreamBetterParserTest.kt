@@ -31,7 +31,7 @@ class StreamBetterParserTest {
             listOf(
                 "https://image.tmdb.org/t/p/w500/a.jpg",
                 "https://image.tmdb.org/t/p/w500/b.jpg",
-                "https://streambetter.me/apple-touch-icon.png",
+                "https://streambetter.homes/apple-touch-icon.png",
             ),
             movies.items.map { it.thumbnail },
         )
@@ -83,7 +83,7 @@ class StreamBetterParserTest {
         val html = """
             <html><head>
               <meta property="og:title" content="Naruto (2002) — assistir online — StreamBetter">
-              <meta property="og:image" content="https://streambetter.me/api/tmdb-image/w500/poster.jpg">
+              <meta property="og:image" content="https://streambetter.homes/api/tmdb-image/w500/poster.jpg">
             </head><body>
               <div class="titulo-info">
                 <span class="badge tv">Série</span>
@@ -108,7 +108,7 @@ class StreamBetterParserTest {
         """.trimIndent()
         val detail = StreamBetterParser.parseDetail(html, "/titulo/46260-naruto")
         assertEquals("Naruto", detail.title)
-        assertEquals("https://streambetter.me/api/tmdb-image/w500/poster.jpg", detail.thumbnail)
+        assertEquals("https://streambetter.homes/api/tmdb-image/w500/poster.jpg", detail.thumbnail)
         assertEquals("Animação, Ação", detail.genres)
         assertEquals("Sinopse do Naruto.", detail.description)
         assertEquals("Masashi Kishimoto", detail.author)
@@ -180,11 +180,11 @@ class StreamBetterParserTest {
 
     @Test
     fun extractorCapturesHlsAndDirectVideoFromDiagnosticPayload() {
-        val raw = "\"{\\\"href\\\":\\\"https://streambetter.me/serie/1/1/1?tsv=abc\\\",\\\"hlsUrl\\\":\\\"https://streambetter.me/api/proxy?t=token123\\\",\\\"videoState\\\":{\\\"currentSrc\\\":\\\"blob:https://streambetter.me/123\\\"},\\\"videos\\\":[{\\\"src\\\":\\\"\\\",\\\"currentSrc\\\":\\\"https://cdn.example.com/movie.mp4\\\",\\\"sources\\\":[]}],\\\"resources\\\":[\\\"https://cdn.example.com/ignored.jpg\\\"]}\""
+        val raw = "\"{\\\"href\\\":\\\"https://streambetter.homes/serie/1/1/1?tsv=abc\\\",\\\"hlsUrl\\\":\\\"https://streambetter.homes/api/proxy?t=token123\\\",\\\"videoState\\\":{\\\"currentSrc\\\":\\\"blob:https://streambetter.homes/123\\\"},\\\"videos\\\":[{\\\"src\\\":\\\"\\\",\\\"currentSrc\\\":\\\"https://cdn.example.com/movie.mp4\\\",\\\"sources\\\":[]}],\\\"resources\\\":[\\\"https://cdn.example.com/ignored.jpg\\\"]}\""
         val payload = StreamBetterStreamExtractor.decodePayload(raw)
         val captured = mutableListOf<Pair<String, String>>()
         StreamBetterStreamExtractor.capturePayload(payload!!) { url, label -> captured.add(url to label) }
-        assertEquals("https://streambetter.me/api/proxy?t=token123", captured[0].first)
+        assertEquals("https://streambetter.homes/api/proxy?t=token123", captured[0].first)
         assertEquals("StreamBetter - HLS", captured[0].second)
         assertEquals("https://cdn.example.com/movie.mp4", captured[1].first)
         assertEquals("StreamBetter - MP4", captured[1].second)
@@ -201,5 +201,35 @@ class StreamBetterParserTest {
         )
         val sorted = StreamBetterParser.sortDescending(episodes)
         assertEquals(listOf("T2 E4 - D", "T2 E3 - C", "T1 E2 - B", "T1 E1 - A"), sorted.map { it.name })
+    }
+
+    @Test
+    fun defaultDomainConstantsUseHomesAndRespectCustomBaseUrl() {
+        assertEquals("https://streambetter.homes", StreamBetterParser.SITE_BASE)
+        assertEquals("https://streambetter.homes/apple-touch-icon.png", StreamBetterParser.fallbackCover())
+        assertEquals("https://mirror.example/apple-touch-icon.png", StreamBetterParser.fallbackCover("https://mirror.example/"))
+        assertEquals("https://streambetter.homes", StreamBetterPlayerResolver.DEFAULT_BASE_URL)
+        assertEquals(
+            "https://streambetter.homes/__sb_embed_wrapper",
+            StreamBetterPlayerResolver.wrapperUrlFor(StreamBetterPlayerResolver.DEFAULT_BASE_URL),
+        )
+        assertEquals(
+            "https://mirror.example/__sb_embed_wrapper",
+            StreamBetterPlayerResolver.wrapperUrlFor("https://mirror.example/"),
+        )
+    }
+
+    @Test
+    fun parseDetailResolvesRelativePosterAgainstSiteBase() {
+        val html = """
+            <html><body>
+              <div class="titulo-poster"><img src="/api/tmdb-image/w500/poster.jpg" alt="Poster"></div>
+              <div class="titulo-info"><h1>Naruto</h1></div>
+            </body></html>
+        """.trimIndent()
+        val detail = StreamBetterParser.parseDetail(html, "/titulo/46260-naruto")
+        assertEquals("https://streambetter.homes/api/tmdb-image/w500/poster.jpg", detail.thumbnail)
+        val customDetail = StreamBetterParser.parseDetail(html, "/titulo/46260-naruto", "https://mirror.example/")
+        assertEquals("https://mirror.example/api/tmdb-image/w500/poster.jpg", customDetail.thumbnail)
     }
 }
