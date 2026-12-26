@@ -22,6 +22,7 @@ import keiyoushi.utils.tryParse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
@@ -200,9 +201,7 @@ abstract class Aniture : DooPlay() {
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val document = client.newCall(GET(baseUrl + episode.url, headers)).awaitSuccess().use { it.asJsoup() }
-        val frames = document.select(".source-box:not(#source-player-trailer) .pframe iframe[src]")
-            .mapNotNull { it.absUrl("src").toHttpUrlOrNull() }
-            .distinct()
+        val frames = extractFrameUrls(document)
         videoDebug("iframes=${frames.size} hosts=${frames.map { it.host }.distinct().joinToString()}")
         val videos = mutableListOf<Video>()
         for (frame in frames.filter { it.host == "www.blogger.com" || it.host == "blogger.com" }) {
@@ -260,6 +259,18 @@ abstract class Aniture : DooPlay() {
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
 
     companion object {
+        internal const val PLAYER_IFRAME_SELECTOR =
+            ".source-box:not(#source-player-trailer) .pframe iframe[data-src], .source-box:not(#source-player-trailer) .pframe iframe[src]"
+
+        internal fun extractFrameUrls(document: Document): List<HttpUrl> = document.select(PLAYER_IFRAME_SELECTOR)
+            .mapNotNull { iframe ->
+                sequenceOf("data-src", "src")
+                    .filter { iframe.attr(it).isNotBlank() }
+                    .mapNotNull { iframe.absUrl(it).toHttpUrlOrNull() }
+                    .firstOrNull()
+            }
+            .distinct()
+
         private fun debug(message: String) {
             if (BuildConfig.DEBUG) Log.d("ANITURE_DEBUG", message)
         }

@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Aniture PT"
-    versionCode = -2
+    versionCode = -1
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "dooplay"
@@ -22,4 +22,22 @@ dependencies {
     implementation(project(":lib:unpacker"))
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:m3u8server"))
+    testImplementation(libs.junit)
+    testImplementation(libs.bundles.common)
+    testImplementation(project(":extensions-lib"))
+}
+
+android {
+    sourceSets {
+        named("test") {
+            java.directories.clear()
+            java.directories.add("test")
+            kotlin.directories.clear()
+            kotlin.directories.add("test")
+        }
+    }
+}
+
+tasks.matching { it.name.startsWith("ksp") && it.name.endsWith("UnitTestKotlin") }.configureEach {
+    enabled = false
 }
