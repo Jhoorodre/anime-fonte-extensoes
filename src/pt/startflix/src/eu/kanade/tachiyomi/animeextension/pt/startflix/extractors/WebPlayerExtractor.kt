@@ -72,13 +72,13 @@ class WebPlayerExtractor(
                             request: WebResourceRequest,
                         ): WebResourceResponse? {
                             val reqUrl = request.url.toString()
-                            if (VIDEO_REGEX.containsMatchIn(reqUrl) && finished.compareAndSet(false, true)) {
+                            if (isMediaStreamUrl(reqUrl) && finished.compareAndSet(false, true)) {
                                 resultUrl = reqUrl
                                 val builder = headers.newBuilder()
                                 request.requestHeaders.forEach { (k, v) -> builder.set(k, v) }
-                                if (builder.get("Referer") == null) builder.set("Referer", url)
+                                if (builder.get("Referer").isNullOrBlank()) builder.set("Referer", url)
                                 val host = url.toHttpUrlOrNull()?.host
-                                if (builder.get("Origin") == null && host != null) {
+                                if (builder.get("Origin").isNullOrBlank() && host != null) {
                                     builder.set("Origin", "https://$host")
                                 }
                                 streamHeaders = builder.build()
@@ -114,18 +114,20 @@ class WebPlayerExtractor(
         if (resultUrl.isBlank()) return emptyList()
 
         return when {
-            resultUrl.contains(".m3u8", ignoreCase = true) -> {
-                playlistUtils.extractFromHls(
-                    playlistUrl = resultUrl,
-                    referer = url,
-                    masterHeaders = streamHeaders,
-                    videoHeaders = streamHeaders,
-                    videoNameGen = { "$label - $it" },
-                ).ifEmpty {
+            resultUrl.substringBefore('?').substringBefore('#').endsWith(".m3u8", ignoreCase = true) -> {
+                runCatching {
+                    playlistUtils.extractFromHls(
+                        playlistUrl = resultUrl,
+                        referer = url,
+                        masterHeaders = streamHeaders,
+                        videoHeaders = streamHeaders,
+                        videoNameGen = { "$label - $it" },
+                    )
+                }.getOrDefault(emptyList()).ifEmpty {
                     listOf(Video(videoUrl = resultUrl, videoTitle = label, headers = streamHeaders))
                 }
             }
-            resultUrl.contains(".mp4", ignoreCase = true) -> {
+            resultUrl.substringBefore('?').substringBefore('#').endsWith(".mp4", ignoreCase = true) -> {
                 listOf(Video(videoUrl = resultUrl, videoTitle = "$label - MP4", headers = streamHeaders))
             }
             else -> emptyList()
@@ -133,7 +135,12 @@ class WebPlayerExtractor(
     }
 
     companion object {
-        private const val TIMEOUT_SEC: Long = 4
-        private val VIDEO_REGEX by lazy { Regex("(.*\\.(mp4|m3u8)(\\?.*)?$|/hls/|master\\.m3u8)", RegexOption.IGNORE_CASE) }
+        internal const val TIMEOUT_SEC: Long = 15
+        private val MEDIA_PATH_REGEX = Regex("""\.(m3u8|mp4)$""", RegexOption.IGNORE_CASE)
+
+        internal fun isMediaStreamUrl(url: String): Boolean {
+            val httpUrl = url.toHttpUrlOrNull() ?: return false
+            return MEDIA_PATH_REGEX.containsMatchIn(httpUrl.encodedPath)
+        }
     }
 }

@@ -29,6 +29,7 @@ import java.net.URLEncoder
 abstract class Startflix : DooPlay() {
 
     override val supportsLatest = true
+    override val fetchGenres = false
 
     override fun headersBuilder() = super.headersBuilder().set("Referer", "$baseUrl/")
 
@@ -197,77 +198,19 @@ abstract class Startflix : DooPlay() {
             ?: return emptyList()
 
         val panelHeaders = headers.newBuilder().set("Referer", "$baseUrl/").build()
-        val panelHtml = client.newCall(GET(iframeUrl, panelHeaders)).execute().use { it.body.string() }
+        val panelHtml = client.newCall(GET(iframeUrl, panelHeaders)).execute().use { response ->
+            if (!response.isSuccessful) return emptyList()
+            response.body.string()
+        }
         val panelDoc = Jsoup.parse(panelHtml, iframeUrl)
 
-        val seasonMap = mutableMapOf<String, String>()
-        panelDoc.select("ul.header-navigation li[data-season-id]").forEach { li ->
-            val seasonId = li.attr("data-season-id")
-            val seasonNum = li.attr("data-season-number").ifEmpty {
-                NUMBER_REGEX.find(li.text())?.groupValues?.get(1) ?: "1"
-            }
-            seasonMap[seasonId] = seasonNum
-        }
-
-        val episodes = mutableListOf<SEpisode>()
-        val cards = panelDoc.select("div.cards div.card")
-
-        if (cards.isNotEmpty()) {
-            for (card in cards) {
-                val audioType = card.selectFirst("h2.card-title")?.text()?.trim().orEmpty()
-                val audioLabel = when {
-                    audioType.contains("Dublado", ignoreCase = true) -> "Dublado"
-                    audioType.contains("Legendado", ignoreCase = true) -> "Legendado"
-                    else -> audioType
-                }
-
-                val epElements = card.select("li[data-episode-id]")
-                for (epEl in epElements) {
-                    val episodeId = epEl.attr("data-episode-id")
-                    if (episodeId.isBlank()) continue
-                    val seasonId = epEl.attr("data-season-id")
-                    val seasonNum = seasonMap[seasonId] ?: "1"
-                    val epText = epEl.selectFirst("a")?.text()?.trim().orEmpty()
-                    val epNum = NUMBER_REGEX.find(epText)?.groupValues?.get(1)?.toFloatOrNull() ?: 1F
-                    val epTitle = epText.ifEmpty { "Episódio ${epNum.toInt()}" }
-
-                    val nameParts = buildList {
-                        add("Temp. $seasonNum")
-                        add(epTitle)
-                        if (audioLabel.isNotBlank()) add("($audioLabel)")
-                    }
-
-                    episodes.add(
-                        SEpisode.create().apply {
-                            name = nameParts.joinToString(" - ")
-                            episode_number = epNum
-                            url = "https://www.painel-aso.sbs/episodio/$episodeId"
-                        },
-                    )
-                }
-            }
-        } else {
-            val epElements = panelDoc.select("li[data-episode-id]")
-            for (epEl in epElements) {
-                val episodeId = epEl.attr("data-episode-id")
-                if (episodeId.isBlank()) continue
-                val seasonId = epEl.attr("data-season-id")
-                val seasonNum = seasonMap[seasonId] ?: "1"
-                val epText = epEl.selectFirst("a")?.text()?.trim().orEmpty()
-                val epNum = NUMBER_REGEX.find(epText)?.groupValues?.get(1)?.toFloatOrNull() ?: 1F
-                val epTitle = epText.ifEmpty { "Episódio ${epNum.toInt()}" }
-
-                episodes.add(
-                    SEpisode.create().apply {
-                        name = "Temp. $seasonNum - $epTitle"
-                        episode_number = epNum
-                        url = "https://www.painel-aso.sbs/episodio/$episodeId"
-                    },
-                )
+        return parsePanelEpisodes(panelDoc).map { ep ->
+            SEpisode.create().apply {
+                name = ep.name
+                episode_number = ep.episodeNumber
+                url = ep.url
             }
         }
-
-        return episodes.distinctBy { it.url }.reversed()
     }
 
     // ============================ Video Links =============================
@@ -482,10 +425,11 @@ abstract class Startflix : DooPlay() {
 
     // ============================= Utilities ==============================
 
-    private fun cleanSynopsis(text: String): String = text
-        .replace(SEO_PREFIX_REGEX, "")
-        .replace(STARTFLIX_NAME_REGEX, "")
-        .trim()
+    internal data class PanelEpisode(
+        val name: String,
+        val episodeNumber: Float,
+        val url: String,
+    )
 
     companion object {
         private val NUMBER_REGEX = Regex("(\\d+)")
@@ -493,5 +437,81 @@ abstract class Startflix : DooPlay() {
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val SEO_PREFIX_REGEX = Regex("^(?i)Assistir\\s+[^,:]+(?:Online|Startflix)[^,]*,?\\s*")
         private val STARTFLIX_NAME_REGEX = Regex("(?i)startflix")
+
+        internal fun cleanSynopsis(text: String): String = text
+            .replace(SEO_PREFIX_REGEX, "")
+            .replace(STARTFLIX_NAME_REGEX, "")
+            .trim()
+
+        internal fun parsePanelEpisodes(panelDoc: Document): List<PanelEpisode> {
+            val seasonMap = mutableMapOf<String, String>()
+            panelDoc.select("ul.header-navigation li[data-season-id]").forEach { li ->
+                val seasonId = li.attr("data-season-id")
+                val seasonNum = li.attr("data-season-number").ifEmpty {
+                    NUMBER_REGEX.find(li.text())?.groupValues?.get(1) ?: "1"
+                }
+                seasonMap[seasonId] = seasonNum
+            }
+
+            val episodes = mutableListOf<PanelEpisode>()
+            val cards = panelDoc.select("div.cards div.card")
+
+            if (cards.isNotEmpty()) {
+                for (card in cards) {
+                    val audioType = card.selectFirst("h2.card-title")?.text()?.trim().orEmpty()
+                    val audioLabel = when {
+                        audioType.contains("Dublado", ignoreCase = true) -> "Dublado"
+                        audioType.contains("Legendado", ignoreCase = true) -> "Legendado"
+                        else -> audioType
+                    }
+
+                    val epElements = card.select("li[data-episode-id]")
+                    for (epEl in epElements) {
+                        val episodeId = epEl.attr("data-episode-id")
+                        if (episodeId.isBlank()) continue
+                        val seasonId = epEl.attr("data-season-id")
+                        val seasonNum = seasonMap[seasonId] ?: "1"
+                        val epText = epEl.selectFirst("a")?.text()?.trim().orEmpty()
+                        val epNum = NUMBER_REGEX.find(epText)?.groupValues?.get(1)?.toFloatOrNull() ?: 1F
+                        val epTitle = epText.ifEmpty { "Episódio ${epNum.toInt()}" }
+
+                        val nameParts = buildList {
+                            add("Temp. $seasonNum")
+                            add(epTitle)
+                            if (audioLabel.isNotBlank()) add("($audioLabel)")
+                        }
+
+                        episodes.add(
+                            PanelEpisode(
+                                name = nameParts.joinToString(" - "),
+                                episodeNumber = epNum,
+                                url = "https://www.painel-aso.sbs/episodio/$episodeId",
+                            ),
+                        )
+                    }
+                }
+            } else {
+                val epElements = panelDoc.select("li[data-episode-id]")
+                for (epEl in epElements) {
+                    val episodeId = epEl.attr("data-episode-id")
+                    if (episodeId.isBlank()) continue
+                    val seasonId = epEl.attr("data-season-id")
+                    val seasonNum = seasonMap[seasonId] ?: "1"
+                    val epText = epEl.selectFirst("a")?.text()?.trim().orEmpty()
+                    val epNum = NUMBER_REGEX.find(epText)?.groupValues?.get(1)?.toFloatOrNull() ?: 1F
+                    val epTitle = epText.ifEmpty { "Episódio ${epNum.toInt()}" }
+
+                    episodes.add(
+                        PanelEpisode(
+                            name = "Temp. $seasonNum - $epTitle",
+                            episodeNumber = epNum,
+                            url = "https://www.painel-aso.sbs/episodio/$episodeId",
+                        ),
+                    )
+                }
+            }
+
+            return episodes.distinctBy { it.url }.reversed()
+        }
     }
 }
