@@ -157,35 +157,22 @@ abstract class Anikyuu :
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val entries = getCatalog().asReversed()
-        val qNorm = AnikyuuHelper.normalize(query.trim())
 
+        val selectedAudio = filters.filterIsInstance<AnikyuuFilters.AudioFilter>().firstOrNull()?.selected ?: "Todos"
         val selectedGenre = filters.filterIsInstance<AnikyuuFilters.GenreFilter>().firstOrNull()?.selected ?: "Todos"
         val selectedTheme = filters.filterIsInstance<AnikyuuFilters.ThemeFilter>().firstOrNull()?.selected ?: "Todos"
         val selectedExplicit = filters.filterIsInstance<AnikyuuFilters.ExplicitGenreFilter>().firstOrNull()?.selected ?: "Todos"
         val selectedDemographic = filters.filterIsInstance<AnikyuuFilters.DemographicFilter>().firstOrNull()?.selected ?: "Todos"
 
-        val filtered = entries.filter { entry ->
-            val matchQuery = if (qNorm.isEmpty()) {
-                true
-            } else {
-                AnikyuuHelper.normalize(entry.name).contains(qNorm) || AnikyuuHelper.normalize(entry.altName).contains(qNorm)
-            }
-            if (!matchQuery) return@filter false
-
-            if (selectedGenre != "Todos" && !entry.genres.contains(selectedGenre, ignoreCase = true)) {
-                return@filter false
-            }
-            if (selectedTheme != "Todos" && !entry.themes.contains(selectedTheme, ignoreCase = true)) {
-                return@filter false
-            }
-            if (selectedExplicit != "Todos" && !entry.explicitGenres.contains(selectedExplicit, ignoreCase = true)) {
-                return@filter false
-            }
-            if (selectedDemographic != "Todos" && !entry.demographics.contains(selectedDemographic, ignoreCase = true)) {
-                return@filter false
-            }
-            true
-        }
+        val filtered = AnikyuuHelper.filterCatalog(
+            entries = entries,
+            query = query,
+            selectedAudio = selectedAudio,
+            selectedGenre = selectedGenre,
+            selectedTheme = selectedTheme,
+            selectedExplicit = selectedExplicit,
+            selectedDemographic = selectedDemographic,
+        )
 
         val pageSize = 24
         val start = (page - 1) * pageSize

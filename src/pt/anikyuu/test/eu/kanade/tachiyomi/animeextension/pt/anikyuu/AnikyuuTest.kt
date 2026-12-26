@@ -282,4 +282,70 @@ google.visualization.Query.setResponse({
             )
         }
     }
+
+    @Test
+    fun testParseCatalogCsvReadsAudioColumn() {
+        val sampleCsv = """
+nome,link,capa,gênero,tema,gêneros_explícitos,demografia,nome_alternativo,temporada,ano,idioma,tipo
+Overflow,https://link-jsy.blogspot.com/p/9j64sjujey-h3nt4i.html,https://cdn.myanimelist.net/images/anime/1781/104461l.jpg,,,H3nt4i,,,Inverno,2020,Legendado,ONA
+Maou Gakuin no Futekigousha,https://sites.google.com/view/jsy-anime/anime/Maou-Gakuin-no-Futekigousha/TV-1,https://cdn.myanimelist.net/images/anime/1986/107987l.jpg,"Ação, Fantasia",Reencarnação,,,The Misfit of Demon King Academy,verão,2020,"Legendado, Dublado",TV
+Only Dub Anime,https://sites.google.com/view/jsy-anime/anime/Only-Dub/TV-1,https://cdn.myanimelist.net/images/anime/1/1l.jpg,Ação,,,,Only Dub,Outono,2024,Dublado,TV
+""".trimIndent()
+
+        val entries = AnikyuuHelper.parseCatalogCsv(sampleCsv)
+        assertEquals(3, entries.size)
+        assertEquals("Legendado", entries[0].audio)
+        assertEquals("Legendado, Dublado", entries[1].audio)
+        assertEquals("Dublado", entries[2].audio)
+    }
+
+    @Test
+    fun testAudioFilterInCatalogSearch() {
+        val sampleCsv = """
+nome,link,capa,gênero,tema,gêneros_explícitos,demografia,nome_alternativo,temporada,ano,idioma,tipo
+Sub Only,https://sites.google.com/view/jsy-anime/anime/Sub-Only/TV-1,https://cdn.myanimelist.net/sub.jpg,Ação,,,,Sub Only,Inverno,2024,Legendado,TV
+Dual Audio,https://sites.google.com/view/jsy-anime/anime/Dual-Audio/TV-1,https://cdn.myanimelist.net/dual.jpg,"Ação, Fantasia",Isekai,,,Dual Audio,Verão,2024,"Legendado, Dublado",TV
+Dub Only,https://sites.google.com/view/jsy-anime/anime/Dub-Only/TV-1,https://cdn.myanimelist.net/dub.jpg,Comédia,,,,Dub Only,Outono,2024,Dublado,TV
+No Audio,https://j-s-18.github.io/anime/No-Audio/12345.html,https://cdn.myanimelist.net/none.jpg,Ação,,,,No Audio,Inverno,2024,,TV
+""".trimIndent()
+
+        val entries = AnikyuuHelper.parseCatalogCsv(sampleCsv)
+
+        val audioFilter = AnikyuuFilters.AudioFilter()
+
+        // Todos (state 0) + empty query returns all rows cleanly
+        audioFilter.state = 0
+        assertEquals("Todos", audioFilter.selected)
+        val all = AnikyuuHelper.filterCatalog(entries, query = "", selectedAudio = audioFilter.selected)
+        assertEquals(4, all.size)
+
+        // Legendado (state 1) matches "Legendado" and "Legendado, Dublado"
+        audioFilter.state = 1
+        assertEquals("Legendado", audioFilter.selected)
+        val sub = AnikyuuHelper.filterCatalog(entries, query = "", selectedAudio = audioFilter.selected)
+        assertEquals(listOf("Sub Only", "Dual Audio"), sub.map { it.name })
+
+        // Dublado (state 2) matches "Legendado, Dublado" and "Dublado"
+        audioFilter.state = 2
+        assertEquals("Dublado", audioFilter.selected)
+        val dub = AnikyuuHelper.filterCatalog(entries, query = "", selectedAudio = audioFilter.selected)
+        assertEquals(listOf("Dual Audio", "Dub Only"), dub.map { it.name })
+
+        // Combined AudioFilter + GenreFilter + query
+        val combined = AnikyuuHelper.filterCatalog(
+            entries = entries,
+            query = "dual",
+            selectedAudio = audioFilter.selected,
+            selectedGenre = "Fantasia",
+        )
+        assertEquals(listOf("Dual Audio"), combined.map { it.name })
+
+        // Google Sites & j-s-18 fallback candidate resolution produces valid j-s-an URLs without throwing
+        for (entry in entries) {
+            val (slug, season) = AnikyuuHelper.extractSlugAndSeason(entry.link)
+            assertTrue("Slug must not be blank for ${entry.link}", slug.isNotBlank())
+            val candidates = AnikyuuHelper.buildMenuCandidates(slug, season, "legendado", entry.link)
+            assertTrue("Expected j-s-an fallback candidate for ${entry.link}", candidates.any { it.startsWith("https://j-s-an.github.io/anime/") })
+        }
+    }
 }

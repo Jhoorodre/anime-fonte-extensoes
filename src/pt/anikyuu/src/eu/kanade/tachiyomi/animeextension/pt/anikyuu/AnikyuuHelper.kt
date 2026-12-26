@@ -19,6 +19,7 @@ data class CatalogEntry(
     val explicitGenres: String,
     val demographics: String,
     val altName: String,
+    val audio: String = "",
 )
 
 data class LancamentoEntry(
@@ -62,6 +63,7 @@ object AnikyuuHelper {
                 explicitGenres = cols.getOrNull(5)?.trim().orEmpty(),
                 demographics = cols.getOrNull(6)?.trim().orEmpty(),
                 altName = cols.getOrNull(7)?.trim().orEmpty(),
+                audio = cols.getOrNull(10)?.trim().orEmpty(),
             )
         }
     }
@@ -327,6 +329,48 @@ object AnikyuuHelper {
         }
 
         return cards
+    }
+
+    fun matchesAudio(entryAudio: String, selectedAudio: String): Boolean {
+        if (selectedAudio.isBlank() || selectedAudio.equals("Todos", ignoreCase = true)) {
+            return true
+        }
+        if (entryAudio.isBlank()) return false
+        return normalize(entryAudio).contains(normalize(selectedAudio))
+    }
+
+    fun filterCatalog(
+        entries: List<CatalogEntry>,
+        query: String,
+        selectedAudio: String = "Todos",
+        selectedGenre: String = "Todos",
+        selectedTheme: String = "Todos",
+        selectedExplicit: String = "Todos",
+        selectedDemographic: String = "Todos",
+    ): List<CatalogEntry> {
+        val qNorm = normalize(query.trim())
+        return entries.filter { entry ->
+            val matchQuery = if (qNorm.isEmpty()) {
+                true
+            } else {
+                normalize(entry.name).contains(qNorm) || normalize(entry.altName).contains(qNorm)
+            }
+            if (!matchQuery) return@filter false
+            if (!matchesAudio(entry.audio, selectedAudio)) return@filter false
+            if (selectedGenre != "Todos" && !entry.genres.contains(selectedGenre, ignoreCase = true)) {
+                return@filter false
+            }
+            if (selectedTheme != "Todos" && !entry.themes.contains(selectedTheme, ignoreCase = true)) {
+                return@filter false
+            }
+            if (selectedExplicit != "Todos" && !entry.explicitGenres.contains(selectedExplicit, ignoreCase = true)) {
+                return@filter false
+            }
+            if (selectedDemographic != "Todos" && !entry.demographics.contains(selectedDemographic, ignoreCase = true)) {
+                return@filter false
+            }
+            true
+        }
     }
 
     fun normalize(str: String): String = Normalizer.normalize(str, Normalizer.Form.NFD)
