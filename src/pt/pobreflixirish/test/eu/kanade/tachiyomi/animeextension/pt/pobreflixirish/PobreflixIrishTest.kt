@@ -30,24 +30,24 @@ class PobreflixIrishTest {
                 <article id="post-101" class="item tvshows">
                     <div class="poster">
                         <img src="https://image.tmdb.org/t/p/w500/wiF1C97GuJEOBSKWrtub517THjF.jpg" alt="Lanternas 2026">
-                        <a href="https://www.pobreflix.cool/series/lanternas-2026/"></a>
+                        <a href="https://www.pobreflix.here/series/lanternas-2026/"></a>
                     </div>
                     <div class="data">
-                        <h3><a href="https://www.pobreflix.cool/series/lanternas-2026/">Lanternas 2026</a></h3>
+                        <h3><a href="https://www.pobreflix.here/series/lanternas-2026/">Lanternas 2026</a></h3>
                     </div>
                 </article>
                 <article id="post-102" class="item movies">
                     <div class="poster">
                         <img src="https://image.tmdb.org/t/p/w500/o0QndnepFPWget2kdKpzh26RBYt.jpg" alt="A Morte de Robin Hood">
-                        <a href="https://www.pobreflix.cool/filmes/a-morte-de-robin-hood-filme-dublado-lancamento-2026/"></a>
+                        <a href="https://www.pobreflix.here/filmes/a-morte-de-robin-hood-filme-dublado-lancamento-2026/"></a>
                     </div>
                     <div class="data">
-                        <h3><a href="https://www.pobreflix.cool/filmes/a-morte-de-robin-hood-filme-dublado-lancamento-2026/">A Morte de Robin Hood</a></h3>
+                        <h3><a href="https://www.pobreflix.here/filmes/a-morte-de-robin-hood-filme-dublado-lancamento-2026/">A Morte de Robin Hood</a></h3>
                     </div>
                 </article>
             </div>
             <div class="pagination">
-                <a class="arrow_pag" href="https://www.pobreflix.cool/series/page/2/"><i id="nextpagination" class="fas fa-caret-right"></i></a>
+                <a class="arrow_pag" href="https://www.pobreflix.here/series/page/2/"><i id="nextpagination" class="fas fa-caret-right"></i></a>
             </div>
         """.trimIndent()
 
@@ -60,7 +60,7 @@ class PobreflixIrishTest {
         val seriesTitle = series.selectFirst("h3 a")!!.text()
         val seriesPoster = series.selectFirst("img")!!.attr("src")
 
-        assertEquals("https://www.pobreflix.cool/series/lanternas-2026/", seriesUrl)
+        assertEquals("https://www.pobreflix.here/series/lanternas-2026/", seriesUrl)
         assertEquals("Lanternas 2026", seriesTitle)
         assertEquals("https://image.tmdb.org/t/p/w500/wiF1C97GuJEOBSKWrtub517THjF.jpg", seriesPoster)
 
@@ -73,11 +73,11 @@ class PobreflixIrishTest {
         val episodeHtml = """
             <article class="item se episodes">
                 <div class="poster">
-                    <img src="https://www.pobreflix.cool/wp-content/themes/dooplay/assets/img/no/dt_backdrop.png" alt="Insubstituível">
-                    <a href="https://www.pobreflix.cool/episodios/insubstituivel-temporada-1-episodio-20/"></a>
+                    <img src="https://www.pobreflix.here/wp-content/themes/dooplay/assets/img/no/dt_backdrop.png" alt="Insubstituível">
+                    <a href="https://www.pobreflix.here/episodios/insubstituivel-temporada-1-episodio-20/"></a>
                 </div>
                 <div class="data">
-                    <h3><a href="https://www.pobreflix.cool/episodios/insubstituivel-temporada-1-episodio-20/">Episódio 20</a></h3>
+                    <h3><a href="https://www.pobreflix.here/episodios/insubstituivel-temporada-1-episodio-20/">Episódio 20</a></h3>
                     <span class="serie">Insubstituível</span>
                 </div>
             </article>
@@ -85,7 +85,7 @@ class PobreflixIrishTest {
 
         val episodePageHtml = """
             <div class="item">
-                <a href="https://www.pobreflix.cool/series/insubstituivel-2026/" title="Insubstituível (2026)">
+                <a href="https://www.pobreflix.here/series/insubstituivel-2026/" title="Insubstituível (2026)">
                     <i class="fas fa-bars"></i> <span>Todos</span>
                 </a>
             </div>
@@ -113,7 +113,7 @@ class PobreflixIrishTest {
         val canonUrl = seriesLink.attr("href")
         val canonTitle = seriesLink.attr("title").removeSuffix(" (2026)")
 
-        assertEquals("https://www.pobreflix.cool/series/insubstituivel-2026/", canonUrl)
+        assertEquals("https://www.pobreflix.here/series/insubstituivel-2026/", canonUrl)
         assertEquals("Insubstituível", canonTitle)
 
         // 3. Official poster extracted from canonical series page
@@ -131,14 +131,14 @@ class PobreflixIrishTest {
                 <article>
                     <div class="image">
                         <div class="thumbnail">
-                            <a href="https://www.pobreflix.cool/series/reacher/">
+                            <a href="https://www.pobreflix.here/series/reacher/">
                                 <img src="https://image.tmdb.org/t/p/w500/f1VCQIG2iCyOookdgOzwtUpwWC0.jpg" alt="Reacher">
                             </a>
                         </div>
                     </div>
                     <div class="details">
                         <div class="title">
-                            <a href="https://www.pobreflix.cool/series/reacher/">Reacher</a>
+                            <a href="https://www.pobreflix.here/series/reacher/">Reacher</a>
                         </div>
                     </div>
                 </article>
@@ -152,7 +152,7 @@ class PobreflixIrishTest {
         val title = a.text()
         val img = item.selectFirst("img")!!.attr("src")
 
-        assertEquals("https://www.pobreflix.cool/series/reacher/", href)
+        assertEquals("https://www.pobreflix.here/series/reacher/", href)
         assertEquals("Reacher", title)
         assertEquals("https://image.tmdb.org/t/p/w500/f1VCQIG2iCyOookdgOzwtUpwWC0.jpg", img)
     }
@@ -196,12 +196,12 @@ class PobreflixIrishTest {
                     <ul class="episodios">
                         <li>
                             <div class="numerando">1 - 1</div>
-                            <a href="https://www.pobreflix.cool/episodios/reacher-1x1/">Bem-vindo a Margrave</a>
+                            <a href="https://www.pobreflix.here/episodios/reacher-1x1/">Bem-vindo a Margrave</a>
                             <span class="date">Feb. 03, 2022</span>
                         </li>
                         <li>
                             <div class="numerando">1 - 2</div>
-                            <a href="https://www.pobreflix.cool/episodios/reacher-1x2/">Primeira Dança</a>
+                            <a href="https://www.pobreflix.here/episodios/reacher-1x2/">Primeira Dança</a>
                             <span class="date">Feb. 03, 2022</span>
                         </li>
                     </ul>
@@ -223,7 +223,7 @@ class PobreflixIrishTest {
 
         assertEquals(1, ep1Num)
         assertEquals("Bem-vindo a Margrave", ep1Name)
-        assertEquals("https://www.pobreflix.cool/episodios/reacher-1x1/", ep1Url)
+        assertEquals("https://www.pobreflix.here/episodios/reacher-1x1/", ep1Url)
 
         // Movie (synthetic single episode)
         val movieHtml = """
@@ -327,19 +327,19 @@ class PobreflixIrishTest {
     fun testRecentesMultiPageAggregation() {
         // Simulating 5 pages of episode cards where cards 1-20 are Insubstituível and 21-30 are More Than Blue, etc.
         val episodeCards = listOf(
-            Pair("https://pobreflix.cool/episodios/insubstituivel-ep-1/", "Insubstituível"),
-            Pair("https://pobreflix.cool/episodios/insubstituivel-ep-2/", "Insubstituível"),
-            Pair("https://pobreflix.cool/episodios/more-than-blue-ep-1/", "More than Blue: A Série"),
-            Pair("https://pobreflix.cool/episodios/more-than-blue-ep-2/", "More than Blue: A Série"),
-            Pair("https://pobreflix.cool/episodios/4-blocks-zero-ep-1/", "4 Blocks Zero"),
-            Pair("https://pobreflix.cool/episodios/legado-de-sangue-ep-1/", "Legado de Sangue"),
-            Pair("https://pobreflix.cool/episodios/a-primavera-da-lamina-ep-1/", "A Primavera da Lâmina"),
-            Pair("https://pobreflix.cool/episodios/paolo-ep-1/", "Paolo"),
-            Pair("https://pobreflix.cool/episodios/apenas-um-show-ep-1/", "Apenas um Show: As Fitas Perdidas"),
-            Pair("https://pobreflix.cool/episodios/as-maes-do-time-ep-1/", "As Mães do Time: Beisebol"),
-            Pair("https://pobreflix.cool/episodios/o-problema-final-ep-1/", "O Problema Final"),
-            Pair("https://pobreflix.cool/episodios/o-bom-espirito-ep-1/", "O Bom Espírito"),
-            Pair("https://pobreflix.cool/episodios/lista-negra-ep-1/", "Lista Negra: Redenção"),
+            Pair("https://pobreflix.here/episodios/insubstituivel-ep-1/", "Insubstituível"),
+            Pair("https://pobreflix.here/episodios/insubstituivel-ep-2/", "Insubstituível"),
+            Pair("https://pobreflix.here/episodios/more-than-blue-ep-1/", "More than Blue: A Série"),
+            Pair("https://pobreflix.here/episodios/more-than-blue-ep-2/", "More than Blue: A Série"),
+            Pair("https://pobreflix.here/episodios/4-blocks-zero-ep-1/", "4 Blocks Zero"),
+            Pair("https://pobreflix.here/episodios/legado-de-sangue-ep-1/", "Legado de Sangue"),
+            Pair("https://pobreflix.here/episodios/a-primavera-da-lamina-ep-1/", "A Primavera da Lâmina"),
+            Pair("https://pobreflix.here/episodios/paolo-ep-1/", "Paolo"),
+            Pair("https://pobreflix.here/episodios/apenas-um-show-ep-1/", "Apenas um Show: As Fitas Perdidas"),
+            Pair("https://pobreflix.here/episodios/as-maes-do-time-ep-1/", "As Mães do Time: Beisebol"),
+            Pair("https://pobreflix.here/episodios/o-problema-final-ep-1/", "O Problema Final"),
+            Pair("https://pobreflix.here/episodios/o-bom-espirito-ep-1/", "O Bom Espírito"),
+            Pair("https://pobreflix.here/episodios/lista-negra-ep-1/", "Lista Negra: Redenção"),
         )
 
         // Deduplication by series name across the collected pages yields 11 distinct series
@@ -491,5 +491,103 @@ class PobreflixIrishTest {
             </html>
         """.trimIndent()
         assertFalse(PobreflixPlayerExtractor.isBrowserVerificationHtml(normalHtml))
+    }
+
+    @Test
+    fun testPlenoFluHeadersUsesNewBaseUrl() {
+        val headers = PobreflixPlayerExtractor.buildPlenoFluHeaders(Headers.headersOf())
+        assertEquals("https://www.pobreflix.here/", headers["Referer"])
+        assertEquals("https://www.pobreflix.here", headers["Origin"])
+
+        val customHeaders = PobreflixPlayerExtractor.buildPlenoFluHeaders(
+            Headers.headersOf("User-Agent", "TestAgent"),
+            "https://www.pobreflix.here/",
+        )
+        assertEquals("https://www.pobreflix.here/", customHeaders["Referer"])
+        assertEquals("https://www.pobreflix.here", customHeaders["Origin"])
+        assertEquals("TestAgent", customHeaders["User-Agent"])
+    }
+
+    @Test
+    fun testPopularHomeMcardParsing() {
+        val html = """
+            <section class="mrow-ranked">
+                <article class="mcard is-ranked">
+                    <a class="mcard-link" href="https://www.pobreflix.here/filmes/vingadores-doutor-destino/">
+                        <span class="mcard-rank">1</span>
+                        <div class="mcard-img">
+                            <img loading="lazy" src="https://image.tmdb.org/t/p/w342/j8ThEXgdGWYg1uWdSqygOSnlIA2.jpg" alt="Vingadores: Doutor Destino">
+                        </div>
+                    </a>
+                </article>
+            </section>
+        """.trimIndent()
+
+        val doc = Jsoup.parse(html)
+        val cards = doc.select("section.mrow-ranked article.mcard")
+        assertEquals(1, cards.size)
+        val href = cards[0].selectFirst("a[href*='/series/'], a[href*='/filmes/']")!!.attr("href")
+        val img = cards[0].selectFirst("img")!!
+        assertEquals("https://www.pobreflix.here/filmes/vingadores-doutor-destino/", href)
+        assertEquals("Vingadores: Doutor Destino", img.attr("alt"))
+        assertEquals("https://image.tmdb.org/t/p/w342/j8ThEXgdGWYg1uWdSqygOSnlIA2.jpg", img.attr("src"))
+    }
+
+    @Test
+    fun testEpisodeListT1E1NumerandoAndSingleQuotes() {
+        val seriesHtml = """
+            <div id='seasons'>
+                <div class='se-c'>
+                    <div class='se-q'><span class='se-t se-o'>1</span><span class='title'>Temporada 1</span></div>
+                    <div class='se-a'>
+                        <ul class='episodios'>
+                            <li class='mark-1'>
+                                <div class='numerando'>T1 E1</div>
+                                <div class='episodiotitle'>
+                                    <a href='https://www.pobreflix.here/episodios/boruto-naruto-next-generations-1x1/'>Uzumaki Boruto!!</a>
+                                    <span class='date'>05/04/2017</span>
+                                </div>
+                            </li>
+                            <li class='mark-2'>
+                                <div class='numerando'>T1 E2</div>
+                                <div class='episodiotitle'>
+                                    <a href='https://www.pobreflix.here/episodios/boruto-naruto-next-generations-1x2/'>O filho do Hokage!!</a>
+                                    <span class='date'>12/04/2017</span>
+                                </div>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        """.trimIndent()
+
+        val doc = Jsoup.parse(seriesHtml)
+        val seasons = doc.select("div#seasons > div.se-c")
+        assertEquals(1, seasons.size)
+        assertEquals("1", seasons[0].selectFirst("span.se-t")?.text()?.trim())
+
+        val epItems = seasons[0].select("ul.episodios > li")
+        assertEquals(2, epItems.size)
+        val regex = Regex("""(?:\d+\s*-\s*|E)(\d+)""", RegexOption.IGNORE_CASE)
+        assertEquals(1, regex.find(epItems[0].selectFirst("div.numerando")!!.text())?.groupValues?.get(1)?.toIntOrNull())
+        assertEquals(2, regex.find(epItems[1].selectFirst("div.numerando")!!.text())?.groupValues?.get(1)?.toIntOrNull())
+    }
+
+    @Test
+    fun testLatestCanonicalLinkFromEpisodePage() {
+        val epPageHtml = """
+            <div class='pag_episodes'>
+                <div class='item'>
+                    <a href='https://www.pobreflix.here/series/purple-dahlia/' title='Purple Dahlia'>
+                        <i class='fas fa-bars'></i>
+                    </a>
+                </div>
+            </div>
+        """.trimIndent()
+
+        val doc = Jsoup.parse(epPageHtml)
+        val seriesLink = doc.selectFirst("div.pag_episodes div.item a[href*='/series/']")!!
+        assertEquals("https://www.pobreflix.here/series/purple-dahlia/", seriesLink.attr("href"))
+        assertEquals("Purple Dahlia", seriesLink.attr("title"))
     }
 }

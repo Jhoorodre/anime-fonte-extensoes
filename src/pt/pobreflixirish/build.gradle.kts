@@ -6,13 +6,14 @@ plugins {
 
 yuzono {
     name = "Pobreflix Irish"
-    versionCode = 9
+    versionCode = 10
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
     source {
         lang = "pt-BR"
-        baseUrl = "https://www.pobreflix.cool"
+        id = 3697320915322152632L
+        baseUrl = "https://www.pobreflix.here"
     }
 }
 

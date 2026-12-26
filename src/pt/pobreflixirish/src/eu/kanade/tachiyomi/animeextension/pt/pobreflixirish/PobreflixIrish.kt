@@ -50,7 +50,7 @@ abstract class PobreflixIrish :
         Injekt.get<Application>().getSharedPreferences("source_$id", 0x0000)
     }
 
-    private val playerExtractor by lazy { PobreflixPlayerExtractor(client) }
+    private val playerExtractor by lazy { PobreflixPlayerExtractor(client, baseUrl) }
     private val playlistUtils by lazy { PlaylistUtils(client) }
 
     private val catalogPosterCache = ConcurrentHashMap<String, String>()
@@ -171,7 +171,6 @@ abstract class PobreflixIrish :
                         epHref,
                         serieName,
                         element,
-                        element.selectFirst("img")?.let(::getImageUrl),
                     )
                 }
             }.awaitAll().filterNotNull()
@@ -187,7 +186,6 @@ abstract class PobreflixIrish :
         epHref: String,
         fallbackTitle: String,
         cardElement: Element,
-        cardPoster: String? = null,
     ): SAnime? {
         return runCatching {
             // Priority 1: explicit /series/ link in card
@@ -232,7 +230,6 @@ abstract class PobreflixIrish :
             val cachedPoster = catalogPosterCache[canonUrl]
                 ?: catalogPosterCache[canonTitle]
                 ?: catalogPosterCache[fallbackTitle]
-                ?: cardPoster
 
             val poster = if (!cachedPoster.isNullOrBlank()) {
                 cachedPoster

@@ -88,7 +88,10 @@ sealed class VideoResult {
     }
 }
 
-class PobreflixPlayerExtractor(private val client: OkHttpClient) {
+class PobreflixPlayerExtractor(
+    private val client: OkHttpClient,
+    private val baseUrl: String = DEFAULT_BASE_URL,
+) {
 
     private val playlistUtils by lazy { PlaylistUtils(client) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
@@ -138,10 +141,7 @@ class PobreflixPlayerExtractor(private val client: OkHttpClient) {
 
     fun extractFromPlenoFluWithResult(plenoUrl: String, headers: Headers, baseLabel: String): VideoResult {
         val t0 = System.currentTimeMillis()
-        val plenoHeaders = headers.newBuilder()
-            .set("Referer", "https://www.pobreflix.cool/")
-            .set("Origin", "https://www.pobreflix.cool")
-            .build()
+        val plenoHeaders = buildPlenoFluHeaders(headers, baseUrl)
 
         val response = runCatching {
             client.newCall(GET(plenoUrl, plenoHeaders)).execute()
@@ -556,6 +556,16 @@ class PobreflixPlayerExtractor(private val client: OkHttpClient) {
     )
 
     companion object {
+        const val DEFAULT_BASE_URL = "https://www.pobreflix.here"
+
+        fun buildPlenoFluHeaders(headers: Headers, baseUrl: String = DEFAULT_BASE_URL): Headers {
+            val normalizedBaseUrl = baseUrl.trimEnd('/')
+            return headers.newBuilder()
+                .set("Referer", "$normalizedBaseUrl/")
+                .set("Origin", normalizedBaseUrl)
+                .build()
+        }
+
         fun isBrowserVerificationHtml(html: String): Boolean = html.contains("<title>Verificação</title>", ignoreCase = true) ||
             html.contains("class=\"captcha-", ignoreCase = true) ||
             html.contains("captcha-box", ignoreCase = true) ||
