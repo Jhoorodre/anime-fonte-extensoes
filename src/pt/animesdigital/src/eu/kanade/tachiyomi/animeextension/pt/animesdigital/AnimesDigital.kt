@@ -183,26 +183,18 @@ abstract class AnimesDigital :
     override fun searchAnimeNextPageSelector() = throw UnsupportedOperationException()
 
     // =========================== Anime Details ============================
-    override fun animeDetailsParse(document: Document) = SAnime.create().apply {
+    override fun animeDetailsParse(document: Document): SAnime {
         val doc = getRealDoc(document)
-        setUrlWithoutDomain(doc.location())
-        thumbnail_url = doc.selectFirst("div.poster > img")?.let {
-            it.attr("data-lazy-src").ifEmpty { it.attr("src") }
-        }
-        status = when (doc.selectFirst("div.clw > div.playon")?.text()) {
-            "Em Lançamento" -> SAnime.ONGOING
-            "Completo" -> SAnime.COMPLETED
-            else -> SAnime.UNKNOWN
-        }
-
-        with(doc.selectFirst("div.crw > div.dados")!!) {
-            artist = getInfo("Estúdio")
-            author = getInfo("Autor") ?: getInfo("Diretor")
-
-            title = selectFirst("h1")!!.text()
-            genre = select("div.genre a").eachText().joinToString()
-
-            description = selectFirst("div.sinopse")?.text()
+        val parsed = parseAnimeDetails(doc)
+        return SAnime.create().apply {
+            setUrlWithoutDomain(doc.location())
+            title = parsed.title
+            thumbnail_url = parsed.thumbnailUrl
+            status = parsed.status
+            artist = parsed.artist
+            author = parsed.author
+            genre = parsed.genre
+            description = parsed.description
         }
     }
 
@@ -286,10 +278,6 @@ abstract class AnimesDigital :
             .useAsJsoup()
     } ?: document
 
-    private fun Element.getInfo(key: String): String? = selectFirst("div.info:has(span:containsOwn($key))")?.run {
-        ownText().takeUnless { it.isEmpty() || it == "?" }
-    }
-
     private fun parseDate(date: String): Long {
         return try {
             val normalized = date.lowercase(Locale.ROOT).trim()
@@ -328,7 +316,45 @@ abstract class AnimesDigital :
         private val SCRIPT_SELECTORS = listOf("eval", "player.src", "this.src", "sources:")
             .joinToString { "script:containsData($it):not(:containsData(/bg.mp4))" }
 
+        internal const val GENRE_SELECTOR = "div.genre a, div.genres a"
         internal val VIDEO_SELECTOR = "iframe, a.ad-protected-cover, $SCRIPT_SELECTORS"
+
+        private fun Element.getInfo(key: String): String? = selectFirst("div.info:has(span:containsOwn($key))")?.run {
+            ownText().takeUnless { it.isEmpty() || it == "?" }
+        }
+
+        internal data class ParsedAnimeDetails(
+            val title: String,
+            val thumbnailUrl: String?,
+            val status: Int,
+            val artist: String?,
+            val author: String?,
+            val genre: String,
+            val description: String?,
+        )
+
+        internal fun parseAnimeDetails(doc: Document): ParsedAnimeDetails {
+            val thumbnailUrl = doc.selectFirst("div.poster > img")?.let {
+                it.attr("data-lazy-src").ifEmpty { it.attr("src") }
+            }
+            val status = when (doc.selectFirst("div.clw > div.playon")?.text()) {
+                "Em Lançamento" -> SAnime.ONGOING
+                "Completo" -> SAnime.COMPLETED
+                else -> SAnime.UNKNOWN
+            }
+
+            return with(doc.selectFirst("div.crw > div.dados")!!) {
+                ParsedAnimeDetails(
+                    title = selectFirst("h1")!!.text(),
+                    thumbnailUrl = thumbnailUrl,
+                    status = status,
+                    artist = getInfo("Estúdio"),
+                    author = getInfo("Autor") ?: getInfo("Diretor"),
+                    genre = select(GENRE_SELECTOR).eachText().distinct().joinToString(),
+                    description = selectFirst("div.sinopse")?.text(),
+                )
+            }
+        }
 
         internal fun parseHosters(document: Document): List<Hoster> {
             val player = document.selectFirst("div#player") ?: return emptyList()
