@@ -48,6 +48,9 @@ abstract class AnimeXHD : DooPlay() {
 
     override fun popularAnimeUrl(page: Int): String = pageUrl("trending", page)
     override fun popularAnimeSelector() = "div.content article.item.tvshows > .poster, div.content article.item.movies > .poster"
+    override fun popularAnimeFromElement(element: Element): SAnime = super.popularAnimeFromElement(element).apply {
+        thumbnail_url = upgradeTmdbImageUrl(thumbnail_url)
+    }
     override fun popularAnimeNextPageSelector() = ".pagination a:has(#nextpagination), .resppages a:has(.fa-chevron-right)"
     override fun latestUpdatesNextPageSelector() = popularAnimeNextPageSelector()
     override fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
@@ -144,6 +147,11 @@ abstract class AnimeXHD : DooPlay() {
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val episodeDoc = if (fetchEpisodes) {
+            getRealAnimeDoc(client.newCall(GET(getAnimeUrl(anime), headers)).awaitSuccess().asJsoup())
+        } else {
+            null
+        }
         val updatedAnime = if (fetchDetails) {
             val url = baseUrl.toHttpUrl().resolve(anime.url)!!
             val type = if (url.pathSegments.first() == "filmes") "movies" else "tvshows"
@@ -156,27 +164,57 @@ abstract class AnimeXHD : DooPlay() {
                 .parseAs<List<Entry>>().firstOrNull()
                 ?: error("Obra não encontrada na API")
             val metadata = entry.embedded.terms.flatten()
+            val apiCover = entry.embedded.media.firstOrNull()?.sourceUrl?.takeIf(String::isNotBlank)
+            val htmlCover = if (apiCover == null) {
+                val doc = episodeDoc ?: try {
+                    client.newCall(GET(entry.link, headers)).awaitSuccess().asJsoup()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debug("details cover fallback failed type=${e.javaClass.simpleName}")
+                    null
+                }
+                doc?.let(::extractCoverFromDocument)
+            } else {
+                null
+            }
             SAnime.create().apply {
                 setUrlWithoutDomain(entry.link)
                 title = Jsoup.parse(entry.title.rendered).text()
-                thumbnail_url = entry.embedded.media.firstOrNull()?.sourceUrl
+                thumbnail_url = upgradeTmdbImageUrl(apiCover ?: htmlCover ?: anime.thumbnail_url)
                 genre = metadata.filter { it.taxonomy == "genres" || it.taxonomy == "post_tag" }.joinToString { Jsoup.parse(it.name).text() }
                 description = Jsoup.parse(entry.content.rendered).select("p").eachText().joinToString("\n\n")
                 metadata.firstOrNull { it.taxonomy == "dtyear" }?.let { description += "\n\nAno: ${it.name}" }
                 status = SAnime.UNKNOWN
-                debug("details cover=${thumbnail_url != null} terms=${metadata.size}")
+                debug("details cover=${thumbnail_url != null} apiCover=${apiCover != null} terms=${metadata.size}")
             }
         } else {
             anime
         }
         val updatedEpisodes = if (fetchEpisodes) {
-            val doc = getRealAnimeDoc(client.newCall(GET(getAnimeUrl(anime), headers)).awaitSuccess().asJsoup())
-            episodeListParse(doc)
+            episodeListParse(episodeDoc!!)
         } else {
             episodes
         }
         return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
+
+    internal fun extractCoverFromDocument(document: Document): String? {
+        val img = document.selectFirst("div.sheader div.poster > img, div.poster > img")
+        val fromImg = img?.let {
+            it.nonBlankAbsAttr("data-src")
+                ?: it.nonBlankAbsAttr("data-lazy-src")
+                ?: it.attr("srcset").substringBefore(" ").takeIf(String::isNotBlank)?.let { candidate ->
+                    document.baseUri().toHttpUrlOrNull()?.resolve(candidate)?.toString() ?: candidate
+                }
+                ?: it.nonBlankAbsAttr("src")
+        }
+        val fromMeta = document.selectFirst("meta[property=og:image], meta[name=twitter:image]")
+            ?.nonBlankAbsAttr("content")
+        return upgradeTmdbImageUrl(fromImg ?: fromMeta)
+    }
+
+    private fun Element.nonBlankAbsAttr(name: String): String? = attr(name).trim().takeIf(String::isNotEmpty)?.let { attr("abs:$name").takeIf(String::isNotBlank) ?: it }
 
     override fun episodeListParse(document: Document): List<SEpisode> {
         if (document.location().toHttpUrlOrNull()?.pathSegments?.firstOrNull() == "filmes") {
@@ -244,6 +282,13 @@ abstract class AnimeXHD : DooPlay() {
     @Serializable private class Entry(val link: String, val title: Rendered, val content: Rendered, @SerialName("_embedded") val embedded: Embedded = Embedded())
 
     companion object {
+        private val TMDB_SMALL_SIZE_REGEX = Regex("^(https?://(?:image\\.tmdb\\.org|media\\.themoviedb\\.org)/t/p/)w(?:45|92|154|185|300|342)(/.+)$")
+
+        internal fun upgradeTmdbImageUrl(url: String?): String? {
+            val value = url?.trim()?.takeIf(String::isNotEmpty) ?: return null
+            return TMDB_SMALL_SIZE_REGEX.replace(value, "$1w500$2")
+        }
+
         private fun debug(message: String) {
             if (BuildConfig.DEBUG) Log.d("ANIMEXHD_DEBUG", message)
         }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
@@ -33,10 +34,18 @@ internal class MyEmbedExtractor(private val client: OkHttpClient, private val he
     }
 
     private suspend fun resolve(frame: String): List<Video> {
-        // Without the embedding site's Referer, MyEmbed serves an unrelated landing page.
-        val doc = client.newCall(GET(frame, headers)).awaitSuccess().use { it.asJsoup() }
-        val nested = doc.selectFirst("iframe#video-player[src]")?.absUrl("src")?.toHttpUrlOrNull() ?: return emptyList()
-        val playerHeaders = headers.newBuilder().set("Referer", frame).build()
+        // Without iframe Fetch Metadata headers (and Referer), MyEmbed serves a decoy blog page.
+        val embedHeaders = buildEmbedHeaders(headers)
+        val nested = try {
+            val doc = client.newCall(GET(frame, embedHeaders)).awaitSuccess().use { it.asJsoup() }
+            doc.selectFirst("iframe#video-player[src]")?.absUrl("src")?.toHttpUrlOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AnimeXHD.videoDebug("MyEmbed iframe fetch failed type=${e.javaClass.simpleName}")
+            null
+        } ?: directPlayerflixFallback(frame) ?: return emptyList()
+        val playerHeaders = embedHeaders.newBuilder().set("Referer", frame).build()
         client.newCall(GET(nested, playerHeaders)).awaitSuccess().close()
         val path = nested.pathSegments.filter(String::isNotEmpty)
         val type = when (path.firstOrNull()) {
@@ -120,4 +129,27 @@ internal class MyEmbedExtractor(private val client: OkHttpClient, private val he
     @Serializable private class PlayerData(val options: List<Option> = emptyList())
 
     @Serializable private class Option(val embed: String, val lang: String = "")
+
+    companion object {
+        internal fun buildEmbedHeaders(baseHeaders: Headers): Headers = baseHeaders.newBuilder()
+            .set("Sec-Fetch-Dest", "iframe")
+            .set("Sec-Fetch-Mode", "navigate")
+            .set("Sec-Fetch-Site", "cross-site")
+            .build()
+
+        internal fun directPlayerflixFallback(frame: String): HttpUrl? {
+            val url = frame.toHttpUrlOrNull() ?: return null
+            if (url.host != "myembed.biz") return null
+            val segments = url.pathSegments.filter(String::isNotEmpty)
+            val valid = when (segments.firstOrNull()) {
+                "serie" -> segments.size >= 4
+                "filme" -> segments.size >= 2
+                else -> false
+            }
+            if (!valid) return null
+            return url.newBuilder()
+                .host("playerflix.ink")
+                .build()
+        }
+    }
 }
