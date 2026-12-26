@@ -3,11 +3,14 @@ package eu.kanade.tachiyomi.animeextension.pt.animesonlinecc
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.bloggerextractor.BloggerExtractor
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
 import keiyoushi.annotation.Source
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
@@ -18,10 +21,30 @@ abstract class AnimesOnlineCC : DooPlay() {
     override fun popularAnimeSelector() = "article.w_item_b > a"
 
     // =============================== Latest ===============================
-    override fun latestUpdatesNextPageSelector() = "div.pagination > a.arrow_pag > i.icon-caret-right"
+    override fun latestUpdatesNextPageSelector() = NEXT_PAGE_SELECTOR
 
     // =============================== Search ===============================
-    override fun searchAnimeSelector() = "div#animation-2 > article > div.poster > a"
+    override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String = when {
+        query.isBlank() -> super.searchAnimeUrl(page, query, filters)
+        else -> buildSearchUrl(baseUrl, page, query)
+    }
+
+    override fun searchAnimeParse(document: Document): AnimesPage {
+        val animes = when {
+            isSearchUrl(document.location()) -> {
+                document.select(searchAnimeSelector()).map(::searchAnimeFromElement)
+            }
+
+            else -> {
+                document.select(latestUpdatesSelector()).map(::popularAnimeFromElement)
+            }
+        }
+
+        val hasNextPage = document.selectFirst(searchAnimeNextPageSelector()) != null
+        return AnimesPage(animes, hasNextPage)
+    }
+
+    override fun searchAnimeSelector() = SEARCH_ANIME_SELECTOR
     override fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
 
     // =========================== Anime Details ============================
@@ -75,7 +98,7 @@ abstract class AnimesOnlineCC : DooPlay() {
 
     // ============================== Filters ===============================
     override fun genresListUrl() = "$baseUrl/generos/"
-    override fun genresListSelector() = "a.genre-link"
+    override fun genresListSelector() = GENRES_LIST_SELECTOR
 
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -115,6 +138,25 @@ abstract class AnimesOnlineCC : DooPlay() {
     }
 
     companion object {
+        internal const val GENRES_LIST_SELECTOR = "div.single-page div.wp-content a[href*='/genero/']"
+        internal const val SEARCH_ANIME_SELECTOR = "div.animation-2 > article > div.poster > a"
+        internal const val NEXT_PAGE_SELECTOR = "div.pagination > a.arrow_pag > i.icon-caret-right"
+
+        internal fun isSearchUrl(url: String): Boolean = "/?s=" in url || "/search/" in url
+
+        internal fun buildSearchUrl(baseUrl: String, page: Int, query: String): String = baseUrl.toHttpUrl().newBuilder()
+            .addPathSegment("search")
+            .addPathSegment(query)
+            .apply {
+                if (page > 1) {
+                    addPathSegment("page")
+                    addPathSegment(page.toString())
+                }
+            }
+            .addPathSegment("")
+            .build()
+            .toString()
+
         private val REGEX_QUALITY by lazy { Regex("""(\d+)p""") }
 
         private const val PREF_LANGUAGE_KEY = "preferred_language"
