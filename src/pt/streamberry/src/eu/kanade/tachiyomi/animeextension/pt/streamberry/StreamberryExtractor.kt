@@ -45,6 +45,17 @@ class StreamberryExtractor(private val client: OkHttpClient) {
             return videosFromByse(url, name, referer, playlistUtils)
         }
 
+        if (StreamberryHelper.isDirectMediaUrl(url)) {
+            val directHeaders = Headers.Builder().apply {
+                add("Referer", referer)
+                StreamberryHelper.originOf(referer)?.let { add("Origin", it) }
+            }.build()
+            val directVideos = resolveDirectMedia(url, name, referer, server, directHeaders, playlistUtils)
+            if (directVideos.isNotEmpty() || server.contains("DIRETO", ignoreCase = true)) {
+                return directVideos
+            }
+        }
+
         val latch = CountDownLatch(1)
         val finished = AtomicBoolean(false)
         val cleaned = AtomicBoolean(false)
@@ -98,8 +109,12 @@ class StreamberryExtractor(private val client: OkHttpClient) {
                     }
 
                     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
-                        Log.d(TAG, "STREAMBERRY_SSL_IGNORED_SUBRESOURCE server=$server host=$iframeHost")
-                        handler.proceed()
+                        val errorHost = error.url?.let { runCatching { Uri.parse(it).host }.getOrNull() }.orEmpty()
+                        Log.d(TAG, "STREAMBERRY_SSL_CANCELLED server=$server host=$errorHost")
+                        handler.cancel()
+                        if (errorHost.isEmpty() || errorHost.equals(iframeHost, ignoreCase = true)) {
+                            finishError("SSL_ERROR")
+                        }
                     }
                 }
                 loadUrl(url, mapOf("Referer" to referer))
@@ -247,11 +262,7 @@ class StreamberryExtractor(private val client: OkHttpClient) {
         return JSONObject(clear.toString(Charsets.UTF_8))
     }
 
-    private fun decodeBase64Url(value: String): ByteArray = try {
-        Base64.decode(value, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-    } catch (_: Throwable) {
-        java.util.Base64.getUrlDecoder().decode(value)
-    }
+    private fun decodeBase64Url(value: String): ByteArray = Base64.decode(value, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
 
     private fun solvePow(nonce: String, difficulty: Int): String = StreamberryHelper.solvePow(nonce, difficulty)
 
@@ -264,14 +275,63 @@ class StreamberryExtractor(private val client: OkHttpClient) {
         }.build()
     }
 
+    private fun resolveDirectMedia(
+        url: String,
+        name: String,
+        referer: String,
+        server: String,
+        headers: Headers,
+        playlistUtils: PlaylistUtils,
+    ): List<Video> {
+        val path = url.toHttpUrlOrNull()?.encodedPath?.lowercase().orEmpty()
+        return when {
+            path.endsWith(".m3u8") -> {
+                if (validateHls(url, headers, server)) {
+                    playlistUtils.extractFromHls(
+                        playlistUrl = url,
+                        referer = referer,
+                        masterHeaders = headers,
+                        videoHeaders = headers,
+                        videoNameGen = { "$name - $it" },
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+            path.endsWith(".mpd") -> {
+                if (validateDash(url, headers)) {
+                    playlistUtils.extractFromDash(url, { "$name - $it" }, referer = referer)
+                } else {
+                    emptyList()
+                }
+            }
+            path.endsWith(".mp4") -> {
+                val validation = validateMp4(url, headers)
+                if (validation != null && validation.valid) {
+                    listOf(Video(videoUrl = validation.finalUrl, videoTitle = "$name - MP4", headers = headers))
+                } else {
+                    emptyList()
+                }
+            }
+            else -> emptyList()
+        }
+    }
+
+    private fun validateDash(url: String, headers: Headers): Boolean = runCatching {
+        client.newCall(GET(url, headers)).execute().use { response ->
+            response.isSuccessful && response.body.string().contains("<MPD", ignoreCase = true)
+        }
+    }.getOrDefault(false)
+
     private fun validateMp4(url: String, headers: Headers): Mp4Validation? = runCatching {
         val validationHeaders = headers.newBuilder().set("Range", "bytes=0-4095").build()
         client.newCall(GET(url, headers = validationHeaders)).execute().use { response ->
-            val contentType = response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
-            val bytes = response.body.source().readByteArray(4096)
-            val hasFtyp = bytes.size >= 8 && bytes.copyOfRange(4, 8).contentEquals(FTYP)
+            val contentType = response.header("Content-Type")
+            val source = response.body.source()
+            source.request(4096)
+            val bytes = source.buffer.readByteArray(minOf(4096L, source.buffer.size))
             Mp4Validation(
-                valid = (response.code == 200 || response.code == 206) && (contentType == "video/mp4" || hasFtyp),
+                valid = (response.code == 200 || response.code == 206) && StreamberryHelper.isMp4Header(contentType, bytes),
                 finalUrl = response.request.url.toString(),
             )
         }
@@ -308,7 +368,6 @@ class StreamberryExtractor(private val client: OkHttpClient) {
         private const val TAG = "Streamberry"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val AUDIO_URI_REGEX = Regex("#EXT-X-MEDIA:[^\\n]*URI=\"([^\"]+)\"")
-        private val FTYP = "ftyp".toByteArray()
         private val VIDEO_REGEX = Regex(".*\\.(m3u8|mpd|mp4)(\\?.*)?$", RegexOption.IGNORE_CASE)
     }
 

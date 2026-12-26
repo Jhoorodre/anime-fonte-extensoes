@@ -1,7 +1,10 @@
 package eu.kanade.tachiyomi.animeextension.pt.streamberry
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -58,9 +61,32 @@ class StreamberryTest {
     @Test
     fun testFixImageUrl() {
         assertEquals("https://image.tmdb.org/t/p/w500/poster.jpg", StreamberryHelper.fixImageUrl("/poster.jpg"))
+        assertEquals("https://image.tmdb.org/t/p/w500/poster.jpg", StreamberryHelper.fixImageUrl("poster.jpg"))
+        assertEquals("https://image.tmdb.org/t/p/w500/poster.jpg", StreamberryHelper.fixImageUrl("//image.tmdb.org/t/p/w500/poster.jpg"))
         assertEquals("https://custom.cdn/poster.jpg", StreamberryHelper.fixImageUrl("https://custom.cdn/poster.jpg"))
-        assertEquals(null, StreamberryHelper.fixImageUrl(""))
-        assertEquals(null, StreamberryHelper.fixImageUrl(null))
+        assertEquals("https://custom.cdn/poster.jpg", StreamberryHelper.fixImageUrl("  https://custom.cdn/poster.jpg  "))
+        assertNull(StreamberryHelper.fixImageUrl(""))
+        assertNull(StreamberryHelper.fixImageUrl("   "))
+        assertNull(StreamberryHelper.fixImageUrl(null))
+    }
+
+    @Test
+    fun testResolvePosterUrlKeepsVerticalPriorityOnly() {
+        val itemJson = """
+        {
+            "id": 1,
+            "title": "Sem Capa Vertical",
+            "slug": "sem-capa",
+            "posterUrl": "",
+            "backdropUrl": "https://image.tmdb.org/t/p/original/horizontal-backdrop.jpg"
+        }
+        """.trimIndent()
+        val item = StreamberryHelper.json.decodeFromString<StreamberryHelper.CatalogItemDto>(itemJson)
+        assertNull(StreamberryHelper.resolvePosterUrl(item.posterUrl))
+        assertEquals(
+            "https://image.tmdb.org/t/p/w500/vertical.jpg",
+            StreamberryHelper.resolvePosterUrl("/vertical.jpg"),
+        )
     }
 
     @Test
@@ -165,6 +191,7 @@ class StreamberryTest {
 
     @Test
     fun testServerPriority() {
+        assertTrue(StreamberryHelper.serverPriority("DIRETO DUBLADO") < StreamberryHelper.serverPriority("BYSE DUB"))
         assertTrue(StreamberryHelper.serverPriority("BYSE DUB") < StreamberryHelper.serverPriority("VIDARA DUB"))
         assertTrue(StreamberryHelper.serverPriority("VIDARA DUB") < StreamberryHelper.serverPriority("EU PLAYER"))
         assertTrue(StreamberryHelper.serverPriority("EU PLAYER") < StreamberryHelper.serverPriority("LULU DUB"))
@@ -179,5 +206,52 @@ class StreamberryTest {
         val solution = StreamberryHelper.solvePow(nonce, difficulty)
         assertNotNull(solution)
         assertEquals("20242", solution)
+    }
+
+    @Test
+    fun testSolvePowCapsIterationsAndDifficulty() {
+        assertEquals("0", StreamberryHelper.solvePow("any", 0))
+        assertEquals("0", StreamberryHelper.solvePow("any", -1))
+
+        assertThrows(IllegalStateException::class.java) {
+            StreamberryHelper.solvePow("322ba29bacf9da87987dde80cc3a960c", 16, maxIterations = 10)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            StreamberryHelper.solvePow("322ba29bacf9da87987dde80cc3a960c", StreamberryHelper.MAX_POW_DIFFICULTY + 1)
+        }
+    }
+
+    @Test
+    fun testIsDirectMediaUrl() {
+        assertTrue(StreamberryHelper.isDirectMediaUrl("https://pub-85b144efe7c44f82b73f697fc8af4937.r2.dev/series/226637/t1/e1-leg.mp4"))
+        assertTrue(StreamberryHelper.isDirectMediaUrl("https://cdn.example.com/stream/master.m3u8?token=abc"))
+        assertTrue(StreamberryHelper.isDirectMediaUrl("https://cdn.example.com/stream/manifest.mpd"))
+
+        // Embed pages (including Byse URLs ending in .mp4) must NOT match direct fast-path.
+        assertFalse(StreamberryHelper.isDirectMediaUrl("https://byseqekaho.com/e/whz3tdxjjf4j/UME_1_1.mp4"))
+        assertFalse(StreamberryHelper.isDirectMediaUrl("https://example.com/embed/video.mp4"))
+        assertFalse(StreamberryHelper.isDirectMediaUrl("https://vidara.so/e/eyhmaLB1Gl3bH"))
+        assertFalse(StreamberryHelper.isDirectMediaUrl("https://czzbgnw.com/e/yb01UaGZcCzjB"))
+        assertFalse(StreamberryHelper.isDirectMediaUrl("not-a-url"))
+        assertFalse(StreamberryHelper.isDirectMediaUrl(null))
+    }
+
+    @Test
+    fun testIsMp4Header() {
+        val ftypHeader = byteArrayOf(0, 0, 0, 0x20, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
+        val htmlHeader = "<!doctype html>\n".toByteArray()
+
+        assertTrue(StreamberryHelper.isMp4Header(null, ftypHeader))
+        assertTrue(StreamberryHelper.isMp4Header("video/mp4; charset=utf-8", ByteArray(0)))
+        assertFalse(StreamberryHelper.isMp4Header("text/html", htmlHeader))
+        assertFalse(StreamberryHelper.isMp4Header(null, htmlHeader))
+    }
+
+    @Test
+    fun testOriginOf() {
+        assertEquals("https://streamberry.com.br", StreamberryHelper.originOf("https://streamberry.com.br/api/v1/movies/test"))
+        assertEquals("http://localhost:8080", StreamberryHelper.originOf("http://localhost:8080/play"))
+        assertNull(StreamberryHelper.originOf("invalid"))
+        assertNull(StreamberryHelper.originOf(null))
     }
 }

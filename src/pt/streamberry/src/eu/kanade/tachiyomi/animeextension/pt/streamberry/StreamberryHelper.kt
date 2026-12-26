@@ -4,6 +4,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -16,9 +17,46 @@ object StreamberryHelper {
         explicitNulls = false
     }
 
+    const val DEFAULT_MAX_POW_ITERATIONS = 500_000
+    const val MAX_POW_DIFFICULTY = 24
+    private val FTYP = "ftyp".toByteArray()
+    private val DIRECT_MEDIA_REGEX = Regex("\\.(m3u8|mpd|mp4)$", RegexOption.IGNORE_CASE)
+    private val EMBED_PATH_REGEX = Regex("/(?:e|embed)/", RegexOption.IGNORE_CASE)
+
     fun fixImageUrl(url: String?): String? {
-        if (url.isNullOrBlank()) return null
-        return if (url.startsWith("http")) url else "https://image.tmdb.org/t/p/w500$url"
+        val trimmed = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return when {
+            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("/") -> "https://image.tmdb.org/t/p/w500$trimmed"
+            else -> "https://image.tmdb.org/t/p/w500/$trimmed"
+        }
+    }
+
+    fun resolvePosterUrl(posterUrl: String?): String? = fixImageUrl(posterUrl)
+
+    fun isDirectMediaUrl(url: String?): Boolean {
+        val parsed = url?.trim()?.toHttpUrlOrNull() ?: return false
+        val path = parsed.encodedPath
+        if (EMBED_PATH_REGEX.containsMatchIn(path)) return false
+        return DIRECT_MEDIA_REGEX.containsMatchIn(path)
+    }
+
+    fun isMp4Header(contentType: String?, headerBytes: ByteArray): Boolean {
+        val normalizedType = contentType?.substringBefore(';')?.trim()?.lowercase()
+        val hasFtyp = headerBytes.size >= 8 && headerBytes.copyOfRange(4, 8).contentEquals(FTYP)
+        return normalizedType == "video/mp4" || hasFtyp
+    }
+
+    fun originOf(url: String?): String? {
+        val parsed = url?.trim()?.toHttpUrlOrNull() ?: return null
+        val defaultPort = when (parsed.scheme) {
+            "http" -> 80
+            "https" -> 443
+            else -> -1
+        }
+        val portPart = if (parsed.port != defaultPort) ":${parsed.port}" else ""
+        return "${parsed.scheme}://${parsed.host}$portPart"
     }
 
     fun animeFromCatalogItem(item: CatalogItemDto): SAnime? {
@@ -29,7 +67,7 @@ object StreamberryHelper {
         val path = if (isMovie) "/filmes/$slug" else "/series/$slug"
         return SAnime.create().apply {
             title = item.title?.trim().orEmpty().ifBlank { slug }
-            thumbnail_url = fixImageUrl(item.posterUrl?.takeIf { it.isNotBlank() } ?: item.backdropUrl)
+            thumbnail_url = resolvePosterUrl(item.posterUrl)
             this.url = path
         }
     }
@@ -52,7 +90,7 @@ object StreamberryHelper {
         val movie = json.decodeFromString<MovieDetailDto>(body)
         return SAnime.create().apply {
             title = movie.title?.trim().orEmpty()
-            thumbnail_url = fixImageUrl(movie.posterUrl?.takeIf { it.isNotBlank() } ?: movie.backdropUrl)
+            thumbnail_url = resolvePosterUrl(movie.posterUrl)
             genre = movie.genres?.mapNotNull { it.name }?.joinToString(", ")
             status = SAnime.COMPLETED
             author = movie.director
@@ -78,7 +116,7 @@ object StreamberryHelper {
         val series = json.decodeFromString<SeriesDetailDto>(body)
         return SAnime.create().apply {
             title = series.title?.trim().orEmpty()
-            thumbnail_url = fixImageUrl(series.posterUrl?.takeIf { it.isNotBlank() } ?: series.backdropUrl)
+            thumbnail_url = resolvePosterUrl(series.posterUrl)
             genre = series.genres?.mapNotNull { it.name }?.joinToString(", ")
             status = if (series.showStatus.equals("ended", ignoreCase = true)) SAnime.COMPLETED else SAnime.ONGOING
             author = series.creator
@@ -128,21 +166,29 @@ object StreamberryHelper {
     }
 
     fun serverPriority(server: String): Int = when {
-        server.contains("Byse", ignoreCase = true) -> 0
-        server.contains("Vidara", ignoreCase = true) -> 1
-        server.contains("EU PLAYER", ignoreCase = true) -> 2
-        server.contains("Lulu", ignoreCase = true) -> 3
-        server.contains("Loadvid", ignoreCase = true) -> 4
-        else -> 5
+        server.contains("DIRETO", ignoreCase = true) -> 0
+        server.contains("Byse", ignoreCase = true) -> 1
+        server.contains("Vidara", ignoreCase = true) -> 2
+        server.contains("EU PLAYER", ignoreCase = true) -> 3
+        server.contains("Lulu", ignoreCase = true) -> 4
+        server.contains("Loadvid", ignoreCase = true) -> 5
+        else -> 6
     }
 
-    fun solvePow(nonce: String, difficulty: Int): String {
+    fun solvePow(
+        nonce: String,
+        difficulty: Int,
+        maxIterations: Int = DEFAULT_MAX_POW_ITERATIONS,
+    ): String {
         if (difficulty <= 0) return "0"
+        check(difficulty <= MAX_POW_DIFFICULTY) { "PoW difficulty $difficulty exceeds max $MAX_POW_DIFFICULTY" }
+        check(maxIterations > 0) { "PoW maxIterations must be positive" }
         var solution = 0
-        while (true) {
+        while (solution < maxIterations) {
             if (leadingZeroBits(powDigest("$nonce:$solution")) >= difficulty) return solution.toString()
             solution++
         }
+        error("PoW solution not found within $maxIterations iterations")
     }
 
     fun powDigest(value: String): IntArray {
