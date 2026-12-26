@@ -50,6 +50,7 @@ abstract class SaimoTV : ParsedAnimeHttpSource() {
 
     companion object {
         const val PREFIX_PATH_SEARCH = "path:"
+        internal const val NEXT_PAGE_SELECTOR = "nav.pager a[rel=next]"
         private const val SEARCH_PAGE_SIZE = 10
         private const val SEARCH_DETAIL_TIMEOUT_MS = 6_000L
         private const val SITEMAP_TIMEOUT_MS = 12_000L
@@ -58,6 +59,23 @@ abstract class SaimoTV : ParsedAnimeHttpSource() {
         private val COMBINING_MARKS_REGEX = Regex("""\p{InCombiningDiacriticalMarks}+""")
         private val NON_ALNUM_REGEX = Regex("""[^a-z0-9]+""")
         private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+        internal fun buildCatalogUrl(baseUrl: String, tipo: String, genero: String, page: Int): String {
+            val resolvedGenre = resolveGenreSlug(tipo, genero)
+            return buildString {
+                append(baseUrl)
+                append("/")
+                append(tipo)
+                if (resolvedGenre.isNotBlank()) {
+                    append("/genero/")
+                    append(resolvedGenre)
+                }
+                if (page > 1) {
+                    append("/pagina/")
+                    append(page)
+                }
+            }
+        }
     }
 
     private data class SitemapCatalog(
@@ -73,9 +91,9 @@ abstract class SaimoTV : ParsedAnimeHttpSource() {
     override fun popularAnimeSelector(): String = "div.poster-grid a.poster-card, a.poster-card"
 
     override fun popularAnimeRequest(page: Int): Request = if (page == 1) {
-        GET("$baseUrl/", headers)
+        GET("$baseUrl/series", headers)
     } else {
-        GET("$baseUrl/filmes/pagina/$page", headers)
+        GET("$baseUrl/series/pagina/$page", headers)
     }
 
     override fun popularAnimeFromElement(element: Element): SAnime = SAnime.create().apply {
@@ -93,7 +111,7 @@ abstract class SaimoTV : ParsedAnimeHttpSource() {
         thumbnail_url = img?.attr("src")?.ifEmpty { img.attr("data-src") }
     }
 
-    override fun popularAnimeNextPageSelector(): String = "nav.pager a[rel=next], section.hero"
+    override fun popularAnimeNextPageSelector(): String = NEXT_PAGE_SELECTOR
 
     // ============================== Latest Updates =============================
     override fun latestUpdatesSelector(): String = popularAnimeSelector()
@@ -106,14 +124,14 @@ abstract class SaimoTV : ParsedAnimeHttpSource() {
 
     override fun latestUpdatesFromElement(element: Element): SAnime = popularAnimeFromElement(element)
 
-    override fun latestUpdatesNextPageSelector(): String = "nav.pager a[rel=next]"
+    override fun latestUpdatesNextPageSelector(): String = NEXT_PAGE_SELECTOR
 
     // ============================== Search Anime ===============================
     override fun searchAnimeSelector(): String = popularAnimeSelector()
 
     override fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
 
-    override fun searchAnimeNextPageSelector(): String = "nav.pager a[rel=next]"
+    override fun searchAnimeNextPageSelector(): String = NEXT_PAGE_SELECTOR
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         TipoFilter(),
@@ -352,19 +370,7 @@ abstract class SaimoTV : ParsedAnimeHttpSource() {
             }
         }
 
-        val url = buildString {
-            append(baseUrl)
-            append("/")
-            append(tipo)
-            if (genero.isNotBlank()) {
-                append("/genero/")
-                append(genero)
-            }
-            if (page > 1) {
-                append("/pagina/")
-                append(page)
-            }
-        }
+        val url = buildCatalogUrl(baseUrl, tipo, genero, page)
 
         return GET(url, headers)
     }
