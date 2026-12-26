@@ -28,12 +28,17 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
+import okio.ByteString.Companion.decodeBase64
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.parser.Parser
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -96,23 +101,25 @@ abstract class Anikatsu :
             ?: element.selectFirst("div.data h3")?.text()?.trim()
             ?: element.selectFirst("img")?.attr("alt")?.trim().orEmpty()
 
+        val img = element.selectFirst("div.poster img, img")
+        val cardThumbnail = img?.attr("abs:src")?.takeIf { it.isNotBlank() }
+            ?: img?.attr("src")?.takeIf { it.isNotBlank() }
+
         val meta = findAnimeMeta(serieName, epSlug)
 
         if (meta != null) {
             anime.setUrlWithoutDomain(meta.url)
             anime.title = meta.title
-            anime.thumbnail_url = meta.poster
+            anime.thumbnail_url = meta.poster.takeIf { it.isNotBlank() } ?: cardThumbnail
         } else {
-            val animeSlug = epSlug
-                .replace(Regex("-s\\d+-episodio-\\d+.*$", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("-episodio-\\d+.*$", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("-\\d+x\\d+.*$", RegexOption.IGNORE_CASE), "")
-
-            anime.url = "/anime/$animeSlug/"
+            if (epLink.isNotBlank()) {
+                anime.setUrlWithoutDomain(epLink)
+            } else {
+                val animeSlug = extractEpisodeSlug(epSlug)
+                anime.url = "/anime/$animeSlug/"
+            }
             anime.title = cleanAnimeTitle(serieName)
-            val img = element.selectFirst("div.poster img, img")
-            anime.thumbnail_url = img?.attr("abs:src")?.takeIf { it.isNotBlank() }
-                ?: img?.attr("src")?.takeIf { it.isNotBlank() }
+            anime.thumbnail_url = cardThumbnail
         }
 
         return anime
@@ -142,7 +149,7 @@ abstract class Anikatsu :
     // =============================== Search ===============================
     override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val url = if (query.isNotBlank()) {
-            if (page > 1) "$baseUrl/page/$page/?s=$query" else "$baseUrl/?s=$query"
+            buildSearchUrl(baseUrl, page, query)
         } else {
             val filter = filters.filterIsInstance<GenreFilter>().firstOrNull()
             val genrePath = filter?.selectedValue().orEmpty()
@@ -375,6 +382,9 @@ abstract class Anikatsu :
         val namePrefix = if (serverName.isNotBlank()) serverName else "Player"
 
         return when {
+            "/jwplayer/" in fullUrl || ("jwplayer" in fullUrl && "play=" in fullUrl) -> {
+                extractJwPlayerVideos(fullUrl, namePrefix)
+            }
             "voe.sx" in fullUrl || "voe-network" in fullUrl || ("/e/" in fullUrl && ("voe" in fullUrl || "delivery" in fullUrl)) -> {
                 voeExtractor.videosFromUrl(fullUrl, "$namePrefix - VOE")
             }
@@ -383,6 +393,46 @@ abstract class Anikatsu :
             }
             else -> emptyList()
         }
+    }
+
+    private fun extractJwPlayerVideos(jwPlayerUrl: String, namePrefix: String): List<Video> {
+        val rawMediaUrl = decodeJwPlayerPlayUrl(jwPlayerUrl)
+            ?: runCatching {
+                val html = client.newCall(GET(jwPlayerUrl, headers)).execute().bodyString()
+                decodeJwPlayerHtmlPayload(html)
+            }.getOrNull()
+            ?: return emptyList()
+
+        val mediaUrl = normalizeSavedlyUrl(rawMediaUrl)
+        val videoHeaders = headers.newBuilder()
+            .set("Referer", "$baseUrl/")
+            .build()
+
+        val headReq = Request.Builder()
+            .url(mediaUrl)
+            .head()
+            .headers(videoHeaders)
+            .build()
+        val isReachable = runCatching {
+            client.newCall(headReq).execute().use { it.isSuccessful || it.code == 405 }
+        }.getOrDefault(false)
+        if (!isReachable) return emptyList()
+
+        if (mediaUrl.contains(".m3u8", ignoreCase = true)) {
+            return playlistUtils.extractFromHls(
+                mediaUrl,
+                referer = "$baseUrl/",
+                videoNameGen = { "$namePrefix - $it" },
+            )
+        }
+
+        return listOf(
+            Video(
+                videoUrl = mediaUrl,
+                videoTitle = "$namePrefix - MP4",
+                headers = videoHeaders,
+            ),
+        )
     }
 
     override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
@@ -452,34 +502,36 @@ abstract class Anikatsu :
 
     // ============================= Utilities ==============================
     private fun ensureAnimeMapLoaded(document: Document) {
-        if (isMapLoaded && animeMap.isNotEmpty()) return
-
         val scriptNonce = document.select("script:containsData(dtGonza)").firstOrNull()?.data()
             ?.let { NONCE_REGEX.find(it)?.groupValues?.get(1) }
-        val currentNonce = scriptNonce ?: nonce ?: fetchNonce()
-        if (currentNonce.isNullOrBlank()) return
-        nonce = currentNonce
-
-        val glossaryTerms = listOf("09", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z")
-
-        for (term in glossaryTerms) {
-            val glossaryUrl = "$baseUrl/wp-json/dooplay/glossary/?term=$term&nonce=$currentNonce&type=all"
-            runCatching {
-                val res = client.newCall(GET(glossaryUrl, headers)).execute().bodyString()
-                val jsonObject = JSON.decodeFromString<JsonObject>(res)
-                for ((_, elem) in jsonObject) {
-                    val dto = runCatching { JSON.decodeFromJsonElement<GlossaryItemDto>(elem.jsonObject) }.getOrNull() ?: continue
-                    if (!dto.url.isNullOrBlank() && !dto.title.isNullOrBlank()) {
-                        val slug = dto.url.removeSuffix("/").substringAfterLast("/")
-                        animeMap[slug] = AnimeMeta(
-                            url = dto.url,
-                            title = dto.title.trim(),
-                            poster = dto.img.orEmpty().trim(),
-                        )
-                    }
-                }
-            }
+        if (!scriptNonce.isNullOrBlank()) {
+            nonce = scriptNonce
         }
+
+        if (isMapLoaded && animeMap.isNotEmpty()) return
+
+        var page = 1
+        var totalPages = 1
+        while (page <= totalPages && page <= MAX_CATALOG_PAGES) {
+            val catalogUrl = "$baseUrl/wp-json/wp/v2/tvshows?per_page=100&page=$page&_fields=slug,link,title"
+            val entries = runCatching {
+                client.newCall(GET(catalogUrl, headers)).execute().use { response ->
+                    if (!response.isSuccessful) return@use emptyList()
+                    if (page == 1) {
+                        totalPages = response.header("X-WP-TotalPages")?.toIntOrNull()
+                            ?.coerceAtLeast(1) ?: 1
+                    }
+                    parseWpCatalogJson(response.body.string())
+                }
+            }.getOrDefault(emptyList())
+
+            if (entries.isEmpty()) break
+            for (entry in entries) {
+                animeMap[entry.slug] = entry
+            }
+            page++
+        }
+
         isMapLoaded = true
     }
 
@@ -489,48 +541,37 @@ abstract class Anikatsu :
     }.getOrNull()
 
     private fun findAnimeMeta(serieName: String, epSlug: String): AnimeMeta? {
-        val derivedSlug = epSlug
-            .replace(Regex("-s\\d+-episodio-\\d+.*$", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("-episodio-\\d+.*$", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("-\\d+x\\d+.*$", RegexOption.IGNORE_CASE), "")
+        matchAnimeMeta(animeMap, serieName, epSlug)?.let { return it }
 
-        animeMap[derivedSlug]?.let { return it }
+        val firstWord = cleanAnimeTitle(serieName)
+            .split(" ", "-", "_", "–")
+            .firstOrNull { it.length > 2 }
+        if (firstWord.isNullOrBlank()) return null
 
-        val normSerie = normalize(serieName)
-        for ((_, meta) in animeMap) {
-            val normTitle = normalize(meta.title)
-            if (normSerie.isNotBlank() && (normSerie in normTitle || normTitle in normSerie)) {
-                return meta
-            }
-        }
+        val currentNonce = nonce ?: fetchNonce()?.also { nonce = it } ?: return null
+        val searchUrl = "$baseUrl/wp-json/dooplay/search/".toHttpUrl().newBuilder()
+            .addQueryParameter("keyword", firstWord)
+            .addQueryParameter("nonce", currentNonce)
+            .build()
+            .toString()
 
-        val firstWord = serieName.split(" ", "-", "_").firstOrNull { it.length > 2 }
-        if (!firstWord.isNullOrBlank() && !nonce.isNullOrBlank()) {
-            val searchUrl = "$baseUrl/wp-json/dooplay/search/?keyword=$firstWord&nonce=$nonce"
-            runCatching {
-                val res = client.newCall(GET(searchUrl, headers)).execute().bodyString()
-                val jsonObject = JSON.decodeFromString<JsonObject>(res)
-                val firstItem = jsonObject.values.firstOrNull()?.jsonObject
-                if (firstItem != null) {
-                    val dto = JSON.decodeFromJsonElement<GlossaryItemDto>(firstItem)
-                    if (!dto.url.isNullOrBlank() && !dto.title.isNullOrBlank()) {
-                        val meta = AnimeMeta(
-                            url = dto.url,
-                            title = dto.title.trim(),
-                            poster = dto.img.orEmpty().trim(),
-                        )
-                        val slug = dto.url.removeSuffix("/").substringAfterLast("/")
-                        animeMap[slug] = meta
-                        return meta
-                    }
-                }
-            }
-        }
-
-        return null
+        return runCatching {
+            val res = client.newCall(GET(searchUrl, headers)).execute().bodyString()
+            val jsonObject = JSON.decodeFromString<JsonObject>(res)
+            val firstItem = jsonObject.values.firstOrNull()?.jsonObject ?: return@runCatching null
+            val dto = JSON.decodeFromJsonElement<GlossaryItemDto>(firstItem)
+            if (dto.url.isNullOrBlank() || dto.title.isNullOrBlank()) return@runCatching null
+            val slug = dto.url.removeSuffix("/").substringAfterLast("/")
+            val meta = AnimeMeta(
+                slug = slug,
+                url = dto.url,
+                title = Parser.unescapeEntities(dto.title.trim(), false),
+                poster = dto.img.orEmpty().trim(),
+            )
+            animeMap[slug] = meta
+            meta
+        }.getOrNull()
     }
-
-    private fun normalize(s: String): String = s.lowercase().replace(Regex("[^a-z0-9]"), "")
 
     private fun getRealAnimeDoc(document: Document): Document {
         val menu = document.selectFirst("div.pag_episodes div.item a[href*='/anime/']")
@@ -553,16 +594,23 @@ abstract class Anikatsu :
         }.getOrDefault(0L)
     }
 
-    private fun cleanAnimeTitle(title: String): String = title
-        .replace(Regex("[-_ ]+S\\d+.*$", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("[-_ ]+Episodio[-_ ]+\\d+.*$", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("[-_ ]+Ep[-_ ]+\\d+.*$", RegexOption.IGNORE_CASE), "")
-        .trim()
-
-    private data class AnimeMeta(
+    internal data class AnimeMeta(
+        val slug: String,
         val url: String,
         val title: String,
         val poster: String,
+    )
+
+    @Serializable
+    private data class WpRenderedTitle(
+        val rendered: String = "",
+    )
+
+    @Serializable
+    private data class WpCatalogItemDto(
+        val slug: String = "",
+        val link: String = "",
+        val title: WpRenderedTitle = WpRenderedTitle(),
     )
 
     @Serializable
@@ -570,6 +618,11 @@ abstract class Anikatsu :
         val title: String? = null,
         val url: String? = null,
         val img: String? = null,
+    )
+
+    @Serializable
+    private data class JwPlayerPayloadDto(
+        val file: String? = null,
     )
 
     @Serializable
@@ -592,11 +645,155 @@ abstract class Anikatsu :
     companion object {
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
+        private const val MAX_CATALOG_PAGES = 10
         private val DATE_FORMAT by lazy { SimpleDateFormat("MMM. dd, yyyy", Locale.ENGLISH) }
         private val NONCE_REGEX by lazy { Regex("\"nonce\"\\s*:\\s*\"([^\"]+)\"") }
+        private val JWPLAYER_PAYLOAD_REGEX by lazy { Regex("""\}\)\s*\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*\)\s*;""") }
+        private val COMBINING_MARKS_REGEX by lazy { Regex("\\p{InCombiningDiacriticalMarks}+") }
+        private val NON_ALNUM_REGEX by lazy { Regex("[^a-z0-9]") }
+        private val EPISODE_SLUG_REGEXES by lazy {
+            listOf(
+                Regex("-s\\d+-episodio-\\d+.*$", RegexOption.IGNORE_CASE),
+                Regex("-episodio-\\d+.*$", RegexOption.IGNORE_CASE),
+                Regex("-\\d+x\\d+.*$", RegexOption.IGNORE_CASE),
+            )
+        }
+        private val SEASON_SLUG_REGEX by lazy { Regex("-s\\d+$", RegexOption.IGNORE_CASE) }
+        private val TITLE_EPISODE_REGEXES by lazy {
+            listOf(
+                Regex("\\s*[-–—_]+\\s*Epis[óo]dio\\s*\\d+.*$", RegexOption.IGNORE_CASE),
+                Regex("\\s*[-–—_]+\\s*Ep\\.?\\s*\\d+.*$", RegexOption.IGNORE_CASE),
+                Regex("\\s*[-–—_]+\\s*S\\d+.*$", RegexOption.IGNORE_CASE),
+            )
+        }
+        private val TITLE_SEASON_REGEX by lazy { Regex("\\s+S\\d+\\s*$", RegexOption.IGNORE_CASE) }
         private val JSON = Json {
             ignoreUnknownKeys = true
             isLenient = true
+        }
+
+        internal fun buildSearchUrl(baseUrl: String, page: Int, query: String): String {
+            val base = if (page > 1) "$baseUrl/page/$page/" else "$baseUrl/"
+            return base.toHttpUrl().newBuilder()
+                .addQueryParameter("s", query)
+                .build()
+                .toString()
+        }
+
+        internal fun extractEpisodeSlug(epSlug: String): String = EPISODE_SLUG_REGEXES.fold(epSlug) { acc, regex ->
+            acc.replace(regex, "")
+        }
+
+        internal fun cleanAnimeTitle(title: String): String {
+            val unescaped = Parser.unescapeEntities(title, false).trim()
+            return TITLE_EPISODE_REGEXES.fold(unescaped) { acc, regex ->
+                acc.replace(regex, "")
+            }.trim()
+        }
+
+        internal fun normalizeKey(value: String): String {
+            val unescaped = Parser.unescapeEntities(value, false)
+            val decomposed = Normalizer.normalize(unescaped, Normalizer.Form.NFD)
+                .replace(COMBINING_MARKS_REGEX, "")
+            return decomposed.lowercase(Locale.ROOT).replace(NON_ALNUM_REGEX, "")
+        }
+
+        internal fun parseWpCatalogJson(jsonBody: String): List<AnimeMeta> {
+            val items = runCatching { JSON.decodeFromString<List<WpCatalogItemDto>>(jsonBody) }
+                .getOrDefault(emptyList())
+            return items.mapNotNull { dto ->
+                val url = dto.link.trim()
+                val title = Parser.unescapeEntities(dto.title.rendered, false).trim()
+                if (url.isBlank() || title.isBlank()) return@mapNotNull null
+                val slug = dto.slug.ifBlank { url.removeSuffix("/").substringAfterLast("/") }
+                AnimeMeta(slug = slug, url = url, title = title, poster = "")
+            }
+        }
+
+        internal fun matchAnimeMeta(
+            catalog: Map<String, AnimeMeta>,
+            serieName: String,
+            epSlug: String,
+        ): AnimeMeta? {
+            if (catalog.isEmpty()) return null
+
+            val derivedSlug = extractEpisodeSlug(epSlug)
+            val baseSlug = derivedSlug.replace(SEASON_SLUG_REGEX, "")
+            catalog[derivedSlug]?.let { return it }
+            catalog[baseSlug]?.let { return it }
+
+            val cleanedTitle = cleanAnimeTitle(serieName)
+            val baseTitle = cleanedTitle.replace(TITLE_SEASON_REGEX, "").trim()
+            val normClean = normalizeKey(cleanedTitle)
+            val normBase = normalizeKey(baseTitle)
+
+            for ((_, meta) in catalog) {
+                val normTitle = normalizeKey(meta.title)
+                if (normTitle.isBlank()) continue
+                if (normClean.isNotBlank() && normTitle == normClean) return meta
+                if (normBase.isNotBlank() && normTitle == normBase) return meta
+            }
+
+            if (normBase.length >= 4) {
+                return catalog.values
+                    .mapNotNull { meta ->
+                        val normTitle = normalizeKey(meta.title)
+                        if (normTitle.length >= 4 && (normBase in normTitle || normTitle in normBase)) {
+                            meta to normTitle.length
+                        } else {
+                            null
+                        }
+                    }
+                    .maxByOrNull { it.second }
+                    ?.first
+            }
+
+            return null
+        }
+
+        internal fun decodeBase64Flexible(input: String): ByteArray? {
+            val cleaned = input
+                .trim()
+                .replace('-', '+')
+                .replace('_', '/')
+            val padded = when (cleaned.length % 4) {
+                2 -> "$cleaned=="
+                3 -> "$cleaned="
+                else -> cleaned
+            }
+            return padded.decodeBase64()?.toByteArray()
+        }
+
+        internal fun decodeJwPlayerPlayUrl(jwPlayerUrl: String): String? {
+            val playParam = jwPlayerUrl.toHttpUrlOrNull()?.queryParameter("play") ?: return null
+            val decodedBytes = decodeBase64Flexible(playParam) ?: return null
+            val decodedQuery = String(decodedBytes, Charsets.UTF_8)
+            val source = "https://localhost/?$decodedQuery".toHttpUrlOrNull()?.queryParameter("source")
+                ?.trim()
+                ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            return source
+        }
+
+        internal fun decodeJwPlayerHtmlPayload(html: String): String? {
+            val match = JWPLAYER_PAYLOAD_REGEX.find(html) ?: return null
+            val payloadBytes = decodeBase64Flexible(match.groupValues[1]) ?: return null
+            val keyBytes = match.groupValues[2].toByteArray(Charsets.UTF_8)
+            if (keyBytes.isEmpty()) return null
+            val xored = ByteArray(payloadBytes.size) { index ->
+                (payloadBytes[index].toInt() xor keyBytes[index % keyBytes.size].toInt()).toByte()
+            }
+            val jsonString = String(xored, Charsets.UTF_8)
+            val dto = runCatching { JSON.decodeFromString<JwPlayerPayloadDto>(jsonString) }.getOrNull()
+                ?: return null
+            return dto.file?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        }
+
+        internal fun normalizeSavedlyUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.contains(".mp4", ignoreCase = true) || trimmed.contains(".m3u8", ignoreCase = true)) {
+                return trimmed
+            }
+            return if (trimmed.contains("?")) "$trimmed&.mp4" else "$trimmed?.mp4"
         }
     }
 }
