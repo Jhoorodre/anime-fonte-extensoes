@@ -5,12 +5,14 @@ import eu.kanade.tachiyomi.animeextension.pt.animesonlinecloud.extractors.Univer
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.multisrc.dooplay.DooPlay
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -20,10 +22,18 @@ import org.jsoup.nodes.Element
 @Source
 abstract class AnimesOnlineCloud : DooPlay() {
     // ============================== Popular ===============================
-    override fun popularAnimeUrl(page: Int) = "$baseUrl/anime"
+    override fun popularAnimeSelector() = POPULAR_ANIME_SELECTOR
+
+    override fun popularAnimeUrl(page: Int) = if (page > 1) {
+        "$baseUrl/anime/page/$page?catalog_order=views"
+    } else {
+        "$baseUrl/anime?catalog_order=views"
+    }
+
+    override fun popularAnimeNextPageSelector() = NEXT_PAGE_SELECTOR
 
     // =============================== Latest ===============================
-    override fun latestUpdatesNextPageSelector() = "div.pagination > a.arrow_pag > i.fa-caret-right"
+    override fun latestUpdatesNextPageSelector() = NEXT_PAGE_SELECTOR
 
     // =============================== Search ===============================
     override fun searchAnimeUrl(page: Int, query: String, filters: AnimeFilterList): String {
@@ -57,63 +67,93 @@ abstract class AnimesOnlineCloud : DooPlay() {
     // =========================== Anime Details ============================
     override val additionalInfoSelector = "div.wp-content"
 
-    override fun Document.getDescription(): String = select("$additionalInfoSelector p")
-        .first { !it.text().contains("Título Alternativo") }
-        ?.let { it.text() + "\n" }
-        ?: ""
+    override fun Document.getDescription(): String = extractDescription(this, additionalInfoSelector)
 
-    fun Document.getAlternativeTitle(): String = select("$additionalInfoSelector p")
-        .first { it.text().contains("Título Alternativo") }
-        ?.let { it.text() + "\n" }
-        ?: ""
+    fun Document.getAlternativeTitle(): String = extractAlternativeTitle(this, additionalInfoSelector)
 
     override fun animeDetailsParse(document: Document): SAnime {
-        val sheader = document.selectFirst("div.sheader")!!
+        val sheader = document.selectFirst("div.sheader")
         return SAnime.create().apply {
             setUrlWithoutDomain(document.location())
-            sheader.selectFirst("div.poster > img")!!.let {
-                thumbnail_url = it.getImageUrl()
-                title = it.attr("alt").ifEmpty {
-                    sheader.selectFirst("div.data > h1")!!.text()
-                }.trim()
-            }
+            val posterImg = sheader?.selectFirst("div.poster > img")
+                ?: document.selectFirst("div.poster > img, div.single-poster img, img[itemprop=image]")
+            thumbnail_url = posterImg?.getImageUrl()?.takeIf(String::isNotBlank)
+                ?: document.selectFirst("meta[property=og:image]")?.let {
+                    it.attr("abs:content").ifBlank { it.attr("content") }
+                }?.takeIf(String::isNotBlank)
+            title = posterImg?.attr("alt")?.trim().orEmpty()
+                .ifEmpty { sheader?.selectFirst("div.data > h1, h1")?.text()?.trim().orEmpty() }
+                .ifEmpty { document.selectFirst("h1[itemprop=name], h1")?.text()?.trim().orEmpty() }
+                .ifEmpty { document.selectFirst("meta[property=og:title]")?.attr("content")?.trim().orEmpty() }
+                .ifEmpty { document.title().trim() }
 
-            genre = sheader.select("div.data div.sgeneros > a")
-                .eachText()
-                .joinToString()
+            val genreElements = sheader?.select("div.data div.sgeneros > a")
+                ?.takeIf { it.isNotEmpty() }
+                ?: document.select("div.sgeneros > a").takeIf { it.isNotEmpty() }
+                ?: document.select("div#single a[rel=tag][href*=/genre/]")
+            genre = genreElements.eachText().distinct().joinToString()
 
-            // description = document.getDescription()
-            document.selectFirst("div#info")?.let { info ->
-                description = buildString {
-                    append(document.getDescription())
-                    append(document.getAlternativeTitle())
+            val info = document.selectFirst("div#info")
+            description = buildString {
+                append(document.getDescription())
+                val altTitle = document.getAlternativeTitle()
+                if (altTitle.isNotEmpty()) {
+                    if (isNotEmpty()) appendLine()
+                    append(altTitle)
+                }
+                if (info != null) {
                     additionalInfoItems.forEach {
                         info.getInfo(it)?.let(::append)
                     }
                 }
-            }
+            }.trim()
         }
     }
 
-    // ============================ Video Links =============================
-    override val playerOptionSelector = "ul#playeroptionsul li"
+    // ============================== Episodes ==============================
+    override fun episodeListSelector() = EPISODE_LIST_SELECTOR
 
-    override fun playerName(player: Element): String = player.selectFirst("span.title")?.text().orEmpty()
-        .run {
-            when (this.uppercase()) {
-                "SD" -> "360p"
-                "HD" -> "720p"
-                "SD/HD", "SD / HD" -> "720p"
-                "FHD", "FULLHD", "FULLHD / HLS" -> "1080p"
-                else -> this
-            }
+    override fun episodeFromElement(element: Element, seasonName: String): SEpisode = SEpisode.create().apply {
+        val epNum = element.attr("data-episode-number").trim()
+        val href = element.selectFirst("a[href]")!!
+        val episodeName = element.attr("data-episode-title").trim()
+        episode_number = epNum.toFloatOrNull() ?: 0F
+        name = "$episodeSeasonPrefix $seasonName x $epNum - $episodeName"
+        setUrlWithoutDomain(href.attr("href"))
+    }
+
+    override suspend fun getRealAnimeDoc(document: Document): Document {
+        val originalUrl = extractRealAnimeUrl(document) ?: return document
+        return client.get(originalUrl, CacheControl.FORCE_NETWORK).useAsJsoup()
+    }
+
+    // ============================ Video Links =============================
+    override val playerOptionSelector = PLAYER_OPTION_SELECTOR
+
+    override fun playerName(player: Element): String {
+        val sourceIndex = player.attr("data-animeq-source")
+        val raw = if (sourceIndex.isNotEmpty()) {
+            player.selectFirst("iframe[title]")?.attr("title")?.takeIf(String::isNotBlank)
+                ?: player.selectFirst("[data-video-title]")?.attr("data-video-title")?.takeIf(String::isNotBlank)
+                ?: player.closest("section.animeq-player")
+                    ?.selectFirst("button[data-animeq-switch=$sourceIndex]")
+                    ?.attr("data-source-name")
+                    ?.takeIf(String::isNotBlank)
+                ?: "Player"
+        } else {
+            player.selectFirst("span.title")?.text().orEmpty()
         }
+        return normalizePlayerName(raw)
+    }
 
     private val bloggerExtractor by lazy { BloggerExtractor(client) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
     override suspend fun playerVideoList(player: Element, name: String, pageUrl: String): List<Video> {
-        val url = getPlayerUrl(player)
+        val url = extractPlayerSourceUrl(player)
+            ?: if (player.hasAttr("data-post")) getPlayerUrl(player) else ""
+
+        if (url.isBlank() || !url.startsWith("http")) return emptyList()
 
         val videos = when {
             "blogger.com" in url -> bloggerExtractor.videosFromUrl(url, headers)
@@ -130,6 +170,15 @@ abstract class AnimesOnlineCloud : DooPlay() {
 
                 return listOf(
                     Video(videoUrl = videoUrl, videoTitle = name, headers = videoHeaders),
+                )
+            }
+
+            isDirectVideoUrl(url) -> {
+                val videoHeaders = headers.newBuilder()
+                    .set("Referer", "$baseUrl/")
+                    .build()
+                listOf(
+                    Video(videoUrl = url, videoTitle = name, headers = videoHeaders),
                 )
             }
 
@@ -270,9 +319,77 @@ abstract class AnimesOnlineCloud : DooPlay() {
     )
 
     companion object {
+        const val POPULAR_ANIME_SELECTOR = "div#archive-content > article.item > div.poster"
+        const val NEXT_PAGE_SELECTOR = "div.pagination > a.arrow_pag > i.fa-caret-right"
+        const val EPISODE_LIST_SELECTOR = "div.episodios-grid > div.episode-card"
+        const val PLAYER_OPTION_SELECTOR = "div.animeq-player__source[data-animeq-source], ul#playeroptionsul li"
+        private const val REAL_ANIME_LINK_SELECTOR = "div.aq-nav-all a[href], div.pag_episodes div.item a[href]:has(i.fa-bars)"
+
         private val REGEX_QUALITY by lazy { Regex("""(\d+)p""") }
         private val REGEX_IMAGE_SIZE_SUFFIX by lazy {
             Regex("""-\d+x\d+(?=\.[A-Za-z0-9]+$)""")
         }
+        private val REGEX_DIRECT_VIDEO by lazy {
+            Regex("""\.(mp4|m3u8|mpd)(\?.*)?$""", RegexOption.IGNORE_CASE)
+        }
+
+        internal fun extractDescription(document: Document, infoSelector: String = "div.wp-content"): String = document
+            .select("$infoSelector p")
+            .firstOrNull { p ->
+                val text = p.text()
+                !text.contains("Título Alternativo", ignoreCase = true) &&
+                    !text.contains("Nomes Alternativos", ignoreCase = true) &&
+                    !text.contains("Ano de Lançamento", ignoreCase = true) &&
+                    text.isNotBlank()
+            }
+            ?.let { it.text().removePrefix("Sinopse: ").trim() + "\n" }
+            ?: ""
+
+        internal fun extractAlternativeTitle(document: Document, infoSelector: String = "div.wp-content"): String = document
+            .select("$infoSelector p")
+            .firstOrNull { p ->
+                val text = p.text()
+                text.contains("Título Alternativo", ignoreCase = true) ||
+                    text.contains("Nomes Alternativos", ignoreCase = true)
+            }
+            ?.let { it.text().trim() + "\n" }
+            ?: ""
+
+        internal fun extractRealAnimeUrl(document: Document): String? = document
+            .selectFirst(REAL_ANIME_LINK_SELECTOR)
+            ?.let { el -> el.attr("abs:href").ifBlank { el.attr("href") } }
+            ?.takeIf(String::isNotBlank)
+
+        internal fun normalizePlayerName(raw: String): String = when (raw.trim().uppercase()) {
+            "SD" -> "360p"
+            "HD" -> "720p"
+            "SD/HD", "SD / HD" -> "720p"
+            "FHD", "FULLHD", "FULLHD / HLS" -> "1080p"
+            else -> raw.trim()
+        }
+
+        internal fun extractPlayerSourceUrl(player: Element): String? {
+            val iframe = player.selectFirst("iframe")
+            val iframeUrl = listOf("abs:data-lazy-src", "abs:data-src", "abs:src", "data-lazy-src", "data-src", "src")
+                .firstNotNullOfOrNull { attr ->
+                    iframe?.attr(attr)
+                        ?.trim()
+                        ?.takeIf { it.startsWith("http") }
+                }
+            if (iframeUrl != null) return iframeUrl
+
+            val source = player.selectFirst("video source[src], source[src], video[src]")
+            val sourceUrl = source?.let { el ->
+                el.attr("abs:src").ifBlank { el.attr("src") }
+            }?.replace("&amp;", "&")?.trim()?.takeIf { it.startsWith("http") }
+            if (sourceUrl != null) return sourceUrl
+
+            val videoJsHost = player.selectFirst("[data-video-src]")
+            return videoJsHost?.let { el ->
+                el.attr("abs:data-video-src").ifBlank { el.attr("data-video-src") }
+            }?.replace("&amp;", "&")?.trim()?.takeIf { it.startsWith("http") }
+        }
+
+        internal fun isDirectVideoUrl(url: String): Boolean = REGEX_DIRECT_VIDEO.containsMatchIn(url) || "stream.php" in url
     }
 }
