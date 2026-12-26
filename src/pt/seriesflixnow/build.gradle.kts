@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "SeriesFlix"
-    versionCode = 12
+    versionCode = 13
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "pt-BR"
-        baseUrl = "https://www.seriesflixtube.com"
+        baseUrl = "https://www.seriesflixzone.com"
         id = 6002004489231051515L
     }
 }
@@ -32,6 +32,7 @@ dependencies {
     implementation(project(":lib:vidsrcextractor"))
     implementation(project(":lib:fireplayerextractor"))
     implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:unpacker"))
     testImplementation(libs.junit)
     testImplementation(libs.bundles.common)
     testImplementation(project(":extensions-lib"))

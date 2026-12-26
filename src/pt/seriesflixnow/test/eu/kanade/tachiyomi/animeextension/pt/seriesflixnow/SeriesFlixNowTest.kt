@@ -1,7 +1,9 @@
 package eu.kanade.tachiyomi.animeextension.pt.seriesflixnow
 
+import okhttp3.Headers
 import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SeriesFlixNowTest {
@@ -76,6 +78,57 @@ class SeriesFlixNowTest {
         assertEquals(
             listOf("dyn:movie:15579:vaiquecol", "dyn:movie:15579:superflix"),
             SeriesFlixParser.moviePlayerIds(movieHtml),
+        )
+    }
+
+    @Test
+    fun testDefaultBaseUrlAndPlenoHeaders() {
+        assertEquals("https://www.seriesflixzone.com", SeriesFlixPlayerExtractor.DEFAULT_BASE_URL)
+        val headers = SeriesFlixPlayerExtractor.buildPlenoHeaders(Headers.Builder().build())
+        assertEquals("https://www.seriesflixzone.com/", headers["Referer"])
+        assertEquals("https://www.seriesflixzone.com", headers["Origin"])
+
+        val custom = SeriesFlixPlayerExtractor.buildPlenoHeaders(
+            Headers.Builder().build(),
+            "https://mirror.example.com/",
+        )
+        assertEquals("https://mirror.example.com/", custom["Referer"])
+        assertEquals("https://mirror.example.com", custom["Origin"])
+    }
+
+    @Test
+    fun testFirePlayerPackedHashAndSubtitles() {
+        val packedHtml = """
+            <html><head><title>Pobre Play</title></head><body>
+            <script>eval(function(p,a,c,k,e,d){e=function(c){return c};if(!''.replace(/^/,String)){while(c--){d[c]=k[c]||c}k=[function(e){return d[e]}];e=function(){return'\\w+'};c=1};while(c--){if(k[c]){p=p.replace(new RegExp('\\b'+e(c)+'\\b','g'),k[c])}}return p}('0("1",{"2":[{"3":"4","5":"6:\\/\\/7.8\\/9\\/10.11","12":"13"}]});',10,14,'FirePlayer|4324e8d0d37b110ee1a4f1633ac52df5|tracks|kind|captions|file|https|nensel|xyz|cdn|subtitle_por|vtt|label|Portuguese'.split('|'),0,{}))</script>
+            </body></html>
+        """.trimIndent()
+
+        assertEquals("4324e8d0d37b110ee1a4f1633ac52df5", SeriesFlixParser.firePlayerHash(packedHtml))
+        assertEquals(
+            listOf("https://nensel.xyz/cdn/subtitle_por.vtt" to "Portuguese"),
+            SeriesFlixParser.firePlayerSubtitleTracks(packedHtml),
+        )
+    }
+
+    @Test
+    fun testFirePlayerHashReturnsNullWhenUnavailable() {
+        val unavailableHtml = "<html><head><title>Vídeo indisponível neste canal</title></head><body></body></html>"
+        assertNull(SeriesFlixParser.firePlayerHash(unavailableHtml))
+    }
+
+    @Test
+    fun testFirePlayerPlaylistsPrefersSecuredLink() {
+        val json = """
+            {"videoSource":"https:\/\/vaiquecol.com\/cdn\/hls\/abc\/master.txt","securedLink":"https:\/\/vaiquecol.com\/cdn\/hls\/abc\/master.m3u8?md5=sig&expires=123"}
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                "https://vaiquecol.com/cdn/hls/abc/master.m3u8?md5=sig&expires=123",
+                "https://vaiquecol.com/cdn/hls/abc/master.txt",
+            ),
+            SeriesFlixParser.firePlayerPlaylists(json, "https://vaiquecol.com/embed2/1399-1-1"),
         )
     }
 }

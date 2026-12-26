@@ -3,15 +3,40 @@ package eu.kanade.tachiyomi.animeextension.pt.seriesflixnow
 import android.util.Base64
 import android.util.Log
 import aniyomi.lib.fireplayerextractor.FireplayerExtractor
+import aniyomi.lib.playlistutils.PlaylistUtils
 import aniyomi.lib.vidsrcextractor.VidsrcExtractor
+import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 
-class SeriesFlixPlayerExtractor(private val client: OkHttpClient) {
+class SeriesFlixPlayerExtractor(
+    private val client: OkHttpClient,
+    private val baseUrl: String = DEFAULT_BASE_URL,
+) {
+    private val normalizedBaseUrl = baseUrl.trimEnd('/')
+
+    private val playlistClient by lazy {
+        client.newBuilder().addInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            val isPlaylist = response.isSuccessful &&
+                response.peekBody(PLAYLIST_PEEK_BYTES).string().trimStart().startsWith("#EXTM3U")
+            if (!isPlaylist) {
+                response.close()
+                throw IOException("Not an HLS playlist (HTTP ${response.code}): ${chain.request().url}")
+            }
+            response
+        }.build()
+    }
+
     suspend fun videosFromUrl(url: String, headers: Headers, label: String): List<Video> {
         if (url.contains("vidsrc", true)) {
             val vidsrcVideos = runCatching {
@@ -27,9 +52,10 @@ class SeriesFlixPlayerExtractor(private val client: OkHttpClient) {
 
         if (url.contains("vaiquecol.com", true)) {
             val vaiVideos = runCatching {
-                FireplayerExtractor(client, headers).videosFromUrl(
+                extractVaiQueCol(
                     url = url,
-                    siteUrl = "https://www.seriesflixtube.com/",
+                    siteUrl = "$normalizedBaseUrl/",
+                    headers = headers,
                     prefix = "$label - FirePlayer - ",
                 )
             }.getOrElse {
@@ -46,10 +72,7 @@ class SeriesFlixPlayerExtractor(private val client: OkHttpClient) {
             return emptyList()
         }
 
-        val plenoHeaders = headers.newBuilder()
-            .set("Referer", "https://www.seriesflixtube.com/")
-            .set("Origin", "https://www.seriesflixtube.com")
-            .build()
+        val plenoHeaders = buildPlenoHeaders(headers, normalizedBaseUrl)
         try {
             val page = client.newCall(GET(url, plenoHeaders)).execute().use { it.body.string() }
             val playerToken = SeriesFlixParser.playerToken(page)
@@ -84,9 +107,10 @@ class SeriesFlixPlayerExtractor(private val client: OkHttpClient) {
                         return@runCatching emptyList()
                     }
                     Log.d(TAG, "pleno embed=${embed.substringBefore('?')}")
-                    FireplayerExtractor(client, plenoHeaders).videosFromUrl(
+                    extractVaiQueCol(
                         url = embed,
                         siteUrl = "https://plenoflu.com/",
+                        headers = plenoHeaders,
                         prefix = "$label - PlenoFlu - ",
                     )
                 }.getOrElse {
@@ -103,7 +127,84 @@ class SeriesFlixPlayerExtractor(private val client: OkHttpClient) {
         return emptyList()
     }
 
-    private companion object {
-        const val TAG = "SERIESFLIX_VIDEO_DEBUG"
+    private suspend fun extractVaiQueCol(
+        url: String,
+        siteUrl: String,
+        headers: Headers,
+        prefix: String,
+    ): List<Video> {
+        if (FireplayerExtractor.isFireplayerUrl(url)) {
+            return FireplayerExtractor(client, headers).videosFromUrl(
+                url = url,
+                siteUrl = siteUrl,
+                prefix = prefix,
+            )
+        }
+
+        val httpUrl = url.toHttpUrl()
+        val origin = "${httpUrl.scheme}://${httpUrl.host}"
+        val embedHeaders = headers.newBuilder()
+            .set("Referer", siteUrl)
+            .build()
+        val html = client.newCall(GET(url, embedHeaders)).execute().use { it.body.string() }
+        val hash = SeriesFlixParser.firePlayerHash(html) ?: return emptyList()
+        val subtitles = SeriesFlixParser.firePlayerSubtitleTracks(html).mapNotNull { (trackUrl, trackLabel) ->
+            runCatching { Track(trackUrl, trackLabel) }.getOrNull()
+        }
+
+        val requestHeaders = headers.newBuilder()
+            .set("X-Requested-With", "XMLHttpRequest")
+            .set("Origin", origin)
+            .set("Referer", url)
+            .build()
+        val form = FormBody.Builder()
+            .add("hash", hash)
+            .add("r", siteUrl)
+            .build()
+        val responseJson = client.newCall(POST("$origin/player/index.php?data=$hash&do=getVideo", requestHeaders, form))
+            .execute()
+            .use { it.body.string() }
+
+        val playlistUrls = SeriesFlixParser.firePlayerPlaylists(responseJson, url)
+        val streamHeaders = headers.newBuilder()
+            .set("Referer", "$origin/")
+            .build()
+        val playlistUtils = PlaylistUtils(playlistClient, headers)
+        var lastError: Exception? = null
+        for (playlistUrl in playlistUrls) {
+            try {
+                val videos = withContext(Dispatchers.IO) {
+                    playlistUtils.extractFromHls(
+                        playlistUrl = playlistUrl,
+                        referer = "$origin/",
+                        masterHeaders = streamHeaders,
+                        videoHeaders = streamHeaders,
+                        videoNameGen = { quality -> "$prefix$quality" },
+                        subtitleList = subtitles,
+                    )
+                }
+                if (videos.isNotEmpty()) return videos
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = lastError ?: e
+            }
+        }
+        lastError?.let { throw it }
+        return emptyList()
+    }
+
+    companion object {
+        const val DEFAULT_BASE_URL = "https://www.seriesflixzone.com"
+        private const val PLAYLIST_PEEK_BYTES = 1024L
+        private const val TAG = "SERIESFLIX_VIDEO_DEBUG"
+
+        fun buildPlenoHeaders(headers: Headers, baseUrl: String = DEFAULT_BASE_URL): Headers {
+            val normalizedBaseUrl = baseUrl.trimEnd('/')
+            return headers.newBuilder()
+                .set("Referer", "$normalizedBaseUrl/")
+                .set("Origin", normalizedBaseUrl)
+                .build()
+        }
     }
 }

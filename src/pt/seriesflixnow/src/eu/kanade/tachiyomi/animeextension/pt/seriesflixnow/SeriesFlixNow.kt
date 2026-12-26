@@ -12,7 +12,9 @@ import eu.kanade.tachiyomi.animesource.online.ParsedAnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
+import keiyoushi.lib.jsunpacker.JsUnpacker
 import keiyoushi.utils.useAsJsoup
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
@@ -189,21 +191,6 @@ abstract class SeriesFlixNow : ParsedAnimeHttpSource() {
             result += videos
         }
 
-        // When PlenoFlu / vaiquecol provides dual-audio streams but secondary channel is unavailable,
-        // duplicate with Legendado label so users with subbed audio preference can play immediately.
-        if (result.none { it.videoTitle.contains("Legendado", true) } && result.isNotEmpty()) {
-            val legVideos = result.map { v ->
-                Video(
-                    videoUrl = v.videoUrl,
-                    videoTitle = v.videoTitle.replace("Dublado", "Legendado"),
-                    headers = v.headers,
-                    subtitleTracks = v.subtitleTracks,
-                    audioTracks = v.audioTracks,
-                )
-            }
-            result += legVideos
-        }
-
         Log.d(DEBUG_TAG, "videos=${result.size}")
         return result.toHosterList()
     }
@@ -216,23 +203,9 @@ abstract class SeriesFlixNow : ParsedAnimeHttpSource() {
 
     override fun seasonFromElement(element: Element): SAnime = throw UnsupportedOperationException()
 
-    override suspend fun resolveVideo(video: Video): Video? {
-        val resolved = client.newCall(GET(video.videoUrl, headers)).awaitSuccess().useAsJsoup()
-            .selectFirst("video source[src], video[src]")?.attr("abs:src").orEmpty()
-        return if (resolved.isNotBlank()) {
-            Video(
-                videoUrl = resolved,
-                videoTitle = video.videoTitle,
-                headers = video.headers,
-                subtitleTracks = video.subtitleTracks,
-                audioTracks = video.audioTracks,
-            )
-        } else {
-            video
-        }
-    }
+    override suspend fun resolveVideo(video: Video): Video? = video
 
-    private val playerExtractor by lazy { SeriesFlixPlayerExtractor(client) }
+    private val playerExtractor by lazy { SeriesFlixPlayerExtractor(client, baseUrl) }
 
     private fun parseDate(dateStr: String?): Long {
         if (dateStr.isNullOrBlank()) return 0L
@@ -269,4 +242,58 @@ internal object SeriesFlixParser {
     fun moviePlayerIds(page: String): List<String> = org.jsoup.Jsoup.parse(page).select(".player_select_item[data-id]")
         .map { it.attr("data-id") }
         .filter { it.isNotBlank() }
+
+    fun unpackFirePlayerScript(html: String): String {
+        val doc = org.jsoup.Jsoup.parse(html)
+        val packedScript = doc.select("script")
+            .map { it.data() }
+            .firstOrNull { it.contains("eval(function(p,a,c,k,e") }
+            ?: return html
+        return runCatching {
+            JsUnpacker.unpackAndCombine(packedScript)
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: packedScript
+    }
+
+    fun firePlayerHash(html: String): String? {
+        val unpacked = unpackFirePlayerScript(html)
+        return FIRE_PLAYER_HASH_REGEX.find(unpacked)?.groupValues?.get(1)
+            ?: FIRE_PLAYER_HASH_REGEX.find(html)?.groupValues?.get(1)
+    }
+
+    fun firePlayerSubtitleTracks(html: String): List<Pair<String, String>> {
+        val unpacked = unpackFirePlayerScript(html)
+        return FIRE_PLAYER_TRACK_REGEX.findAll(unpacked)
+            .mapNotNull { match ->
+                val rawUrl = match.groupValues[1].replace("\\\\/", "/").replace("\\/", "/").trim()
+                val label = match.groupValues[2].ifBlank { "Português" }.trim()
+                rawUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }?.let { it to label }
+            }
+            .distinctBy { it.first }
+            .toList()
+    }
+
+    fun firePlayerPlaylists(json: String, baseUrl: String): List<String> {
+        val baseHttpUrl = baseUrl.toHttpUrlOrNull()
+        return listOf("securedLink", "videoSource")
+            .mapNotNull { key ->
+                Regex("\"$key\"\\s*:\\s*\"([^\"]+)\"")
+                    .find(json)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.replace("\\\\/", "/")
+                    ?.replace("\\/", "/")
+                    ?.trim()
+                    ?.takeIf(String::isNotBlank)
+            }
+            .mapNotNull { candidate ->
+                baseHttpUrl?.resolve(candidate)?.toString()
+                    ?: candidate.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            }
+            .distinct()
+    }
+
+    private val FIRE_PLAYER_HASH_REGEX = Regex("""FirePlayer\(\s*["']([a-f0-9]{32})["']""")
+    private val FIRE_PLAYER_TRACK_REGEX = Regex(
+        """"kind"\s*:\s*"captions"\s*,\s*"file"\s*:\s*"([^"]+)"(?:\s*,\s*"label"\s*:\s*"([^"]*)")?""",
+    )
 }
