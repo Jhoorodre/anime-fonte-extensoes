@@ -6,17 +6,36 @@ plugins {
 
 yuzono {
     name = "AnimesOnlines Net"
-    versionCode = 9
+    versionCode = 10
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "pt-BR"
-        baseUrl = "https://animesonlines.net"
+        id = 2960301882421716207L
+        baseUrl = "https://animesonlines.cc"
+    }
+}
+
+android {
+    sourceSets {
+        named("test") {
+            java.directories.clear()
+            java.directories.add("test")
+            kotlin.directories.clear()
+            kotlin.directories.add("test")
+        }
     }
 }
 
 dependencies {
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:m3u8server"))
+    testImplementation(libs.junit)
+    testImplementation(libs.bundles.common)
+    testImplementation(project(":extensions-lib"))
+}
+
+tasks.matching { it.name.startsWith("ksp") && it.name.endsWith("UnitTestKotlin") }.configureEach {
+    enabled = false
 }

@@ -37,7 +37,7 @@ abstract class AnimesOnlinesNet :
         Injekt.get<Application>().getSharedPreferences("source_$id", 0)
     }
 
-    private val aniDriveExtractor by lazy { AniDriveExtractor(client, headers) }
+    private val aniDriveExtractor by lazy { AniDriveExtractor(client, headers, baseUrl) }
 
     // ============================== Popular ===============================
     override fun popularAnimeRequest(page: Int): Request {

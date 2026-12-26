@@ -28,7 +28,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-class AniDriveExtractor(private val client: OkHttpClient, private val headers: Headers) {
+class AniDriveExtractor(
+    private val client: OkHttpClient,
+    private val headers: Headers,
+    private val referer: String = DEFAULT_REFERER,
+) {
     private val tag by lazy { javaClass.simpleName }
     private val handler by lazy { Handler(Looper.getMainLooper()) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
@@ -36,9 +40,7 @@ class AniDriveExtractor(private val client: OkHttpClient, private val headers: H
 
     suspend fun videosFromUrl(url: String, serverName: String = ""): List<Video> {
         val qualityPrefix = qualityPrefix(serverName)
-        val playerHeaders = headers.newBuilder()
-            .set("Referer", "https://animesonlines.net/")
-            .build()
+        val playerHeaders = buildPlayerHeaders(headers, referer)
 
         val playerDoc = client.newCall(GET(url, playerHeaders)).awaitSuccess().useAsJsoup()
 
@@ -80,7 +82,7 @@ class AniDriveExtractor(private val client: OkHttpClient, private val headers: H
         return m3u8Integration.processVideoList(videos)
     }
 
-    private fun extractVideosFromScript(script: String, pageUrl: String, qualityPrefix: String): List<Video> {
+    internal fun extractVideosFromScript(script: String, pageUrl: String, qualityPrefix: String): List<Video> {
         val sourcesBlock = extractSourcesBlock(script)
         if (sourcesBlock != null) {
             val directVideos = videosFromSourceText(sourcesBlock, pageUrl, qualityPrefix)
@@ -174,7 +176,11 @@ class AniDriveExtractor(private val client: OkHttpClient, private val headers: H
         val latch = CountDownLatch(1)
         var webView: WebView? = null
         var jsResult = ""
-        val loadHeaders = headers.toMultimap().mapValues { entry -> entry.value.getOrNull(0) ?: "" }
+        val loadHeaders = headers.newBuilder()
+            .set("Referer", normalizeReferer(referer))
+            .build()
+            .toMultimap()
+            .mapValues { entry -> entry.value.getOrNull(0) ?: "" }
         val jsInterface = PlayerJSInterface(latch) { jsResult = it }
 
         try {
@@ -253,7 +259,7 @@ class AniDriveExtractor(private val client: OkHttpClient, private val headers: H
         return videos
     }
 
-    private fun buildVideoHeaders(pageUrl: String): Headers {
+    internal fun buildVideoHeaders(pageUrl: String): Headers {
         val httpUrl = pageUrl.toHttpUrlOrNull() ?: return headers
         val siteOrigin = "${httpUrl.scheme}://${httpUrl.host}"
         return headers.newBuilder()
@@ -355,8 +361,24 @@ class AniDriveExtractor(private val client: OkHttpClient, private val headers: H
     }
 
     companion object {
+        internal const val DEFAULT_REFERER = "https://animesonlines.cc/"
+        private const val PLAYER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
         private val WEB_VIEW_LOCK = Any()
         private const val TIMEOUT_SEC: Long = 15
+
+        internal fun normalizeReferer(referer: String): String {
+            val trimmed = referer.trim().ifEmpty { DEFAULT_REFERER }
+            return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
+        }
+
+        internal fun buildPlayerHeaders(baseHeaders: Headers, referer: String = DEFAULT_REFERER): Headers = baseHeaders.newBuilder()
+            .set("Accept", PLAYER_ACCEPT)
+            .set("Referer", normalizeReferer(referer))
+            .set("Sec-Fetch-Dest", "iframe")
+            .set("Sec-Fetch-Mode", "navigate")
+            .set("Sec-Fetch-Site", "cross-site")
+            .set("Upgrade-Insecure-Requests", "1")
+            .build()
         private const val SOURCES_MARKER = "\"sources\":["
         private val ARRAY_SEP_REGEX = Regex("""\],\s*\[""")
         private val KEY_SEP_REGEX = Regex("""\],\s*"""")
