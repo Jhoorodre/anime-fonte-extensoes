@@ -130,13 +130,7 @@ abstract class BerryAnimes :
                 data.numberOfSeasons?.let { append("\nTemporadas: $it") }
                 data.numberOfEpisodes?.let { append("\nEpisódios: $it") }
             }
-            val badges = doc.select(".detail-mini-badge").eachText()
-            status = when {
-                "Em lançamento" in badges -> SAnime.ONGOING
-                "Completo" in badges -> SAnime.COMPLETED
-                "Em pausa" in badges -> SAnime.ON_HIATUS
-                else -> SAnime.UNKNOWN
-            }
+            status = BerryAnimesHelper.parseStatus(doc)
             initialized = true
         }
     }

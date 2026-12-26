@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Berry Animes"
-    versionCode = 13
+    versionCode = 14
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

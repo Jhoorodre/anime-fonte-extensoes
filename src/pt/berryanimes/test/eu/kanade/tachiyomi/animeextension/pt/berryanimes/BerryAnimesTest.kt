@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.pt.berryanimes
 
+import eu.kanade.tachiyomi.animesource.model.SAnime
 import keiyoushi.utils.extractNextJs
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -809,5 +810,72 @@ class BerryAnimesTest {
         assertEquals("Solo Leveling", metadata!!.name)
         assertTrue(BerryAnimesHelper.isNonPosterArtworkUrl(metadata.image))
         assertNull(BerryAnimesHelper.resolveDetailThumbnailUrl(null, metadata.image, allowBannerFallback = false))
+    }
+
+    // === ANIME STATUS PARSING TESTS (NEXT.JS + LEGACY FALLBACK) ===
+
+    @Test
+    fun testParseStatusFromCurrentLiveCompletedHtml() {
+        val html = """
+            <html><body>
+                <span class="AnimeDetail_status__IkrYF">
+                    <svg class="lucide lucide-circle-check" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle></svg>Completo
+                </span>
+                <dl>
+                    <div><dt>Nome original</dt><dd>ナルト</dd></div>
+                    <div><dt>Situação</dt><dd>Completo</dd></div>
+                </dl>
+            </body></html>
+        """.trimIndent()
+        assertEquals(SAnime.COMPLETED, BerryAnimesHelper.parseStatus(Jsoup.parse(html)))
+    }
+
+    @Test
+    fun testParseStatusFromCurrentLiveOngoingHtml() {
+        val html = """
+            <html><body>
+                <span class="AnimeDetail_status__IkrYF">
+                    <svg class="lucide lucide-circle-check" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle></svg>Em lançamento
+                </span>
+                <dl>
+                    <div><dt>Nome original</dt><dd>SAKAMOTO DAYS</dd></div>
+                    <div><dt>Situação</dt><dd>Em lançamento</dd></div>
+                </dl>
+            </body></html>
+        """.trimIndent()
+        assertEquals(SAnime.ONGOING, BerryAnimesHelper.parseStatus(Jsoup.parse(html)))
+    }
+
+    @Test
+    fun testParseStatusFromStatusSpanWithChangedCssModuleHash() {
+        val ongoingHtml = """<html><body><span class="AnimeDetail_status__NEWHASH"><svg></svg>Em lançamento</span></body></html>"""
+        val hiatusHtml = """<html><body><span class="AnimeDetail_status__XYZ123"><svg></svg>Em pausa</span></body></html>"""
+        assertEquals(SAnime.ONGOING, BerryAnimesHelper.parseStatus(Jsoup.parse(ongoingHtml)))
+        assertEquals(SAnime.ON_HIATUS, BerryAnimesHelper.parseStatus(Jsoup.parse(hiatusHtml)))
+    }
+
+    @Test
+    fun testParseStatusFromSemanticDlAndAnnouncedDoesNotFallThrough() {
+        val hiatusHtml = """<html><body><dl><div><dt>Situação</dt><dd>Em pausa</dd></div></dl></body></html>"""
+        val announcedHtml = """
+            <html><body>
+                <dl><div><dt>Situação</dt><dd>Anunciado</dd></div></dl>
+                <span class="detail-mini-badge">Completo</span>
+            </body></html>
+        """.trimIndent()
+        assertEquals(SAnime.ON_HIATUS, BerryAnimesHelper.parseStatus(Jsoup.parse(hiatusHtml)))
+        assertEquals(SAnime.UNKNOWN, BerryAnimesHelper.parseStatus(Jsoup.parse(announcedHtml)))
+    }
+
+    @Test
+    fun testParseStatusFallsBackToLegacyDetailMiniBadge() {
+        val ongoingHtml = """<html><body><span class="detail-mini-badge">Em lançamento</span></body></html>"""
+        val completedHtml = """<html><body><span class="detail-mini-badge">Completo</span></body></html>"""
+        val hiatusHtml = """<html><body><span class="detail-mini-badge">Em pausa</span></body></html>"""
+        val emptyHtml = """<html><body><p>Sem status</p></body></html>"""
+        assertEquals(SAnime.ONGOING, BerryAnimesHelper.parseStatus(Jsoup.parse(ongoingHtml)))
+        assertEquals(SAnime.COMPLETED, BerryAnimesHelper.parseStatus(Jsoup.parse(completedHtml)))
+        assertEquals(SAnime.ON_HIATUS, BerryAnimesHelper.parseStatus(Jsoup.parse(hiatusHtml)))
+        assertEquals(SAnime.UNKNOWN, BerryAnimesHelper.parseStatus(Jsoup.parse(emptyHtml)))
     }
 }

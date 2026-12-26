@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.pt.berryanimes
 
+import eu.kanade.tachiyomi.animesource.model.SAnime
 import keiyoushi.utils.parseAs
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
@@ -193,6 +194,39 @@ internal object BerryAnimesHelper {
         if (existing != null) return existing
 
         return if (allowBannerFallback) detail else null
+    }
+
+    fun parseStatus(doc: Document): Int {
+        // 1. Current Next.js semantic <dl> metadata ("Situação" -> <dd>...</dd>)
+        doc.select("dt").firstOrNull {
+            val label = it.text().trim()
+            label.equals("Situação", ignoreCase = true) || label.equals("Situacao", ignoreCase = true)
+        }?.nextElementSibling()?.takeIf { it.tagName().equals("dd", ignoreCase = true) }?.text()?.let { text ->
+            mapStatusText(text)?.let { return it }
+        }
+
+        // 2. Current Next.js hero status pill (resilient to CSS module hash changes)
+        doc.select("span[class*=AnimeDetail_status]").eachText().forEach { text ->
+            mapStatusText(text)?.let { return it }
+        }
+
+        // 3. Legacy fallback (.detail-mini-badge)
+        doc.select(".detail-mini-badge").eachText().forEach { text ->
+            mapStatusText(text)?.let { return it }
+        }
+
+        return SAnime.UNKNOWN
+    }
+
+    private fun mapStatusText(raw: String?): Int? {
+        val text = raw?.trim()?.lowercase()?.takeIf(String::isNotEmpty) ?: return null
+        return when (text) {
+            "em lançamento", "em lancamento", "em andamento", "ongoing" -> SAnime.ONGOING
+            "completo", "concluído", "concluido", "finalizado", "completed" -> SAnime.COMPLETED
+            "em pausa", "em hiato", "hiato", "hiatus" -> SAnime.ON_HIATUS
+            "anunciado", "announced" -> SAnime.UNKNOWN
+            else -> null
+        }
     }
 
     fun extractStructuredMetadata(doc: Document): Metadata? = doc.selectFirst("script[type=application/ld+json]")?.data()
