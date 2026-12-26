@@ -825,10 +825,9 @@ abstract class AnimesDrive : DooPlay() {
     }
 
     fun genresListParse(genres: List<GenreDto>): Array<Pair<String, String>> {
-        val items = genres.map {
-            val name = it.name
-            val value = it.link.substringAfter("$baseUrl/").removeSuffix("/")
-            Pair(name, value)
+        val items = genres.mapNotNull {
+            val value = extractGenrePath(it.link)
+            if (value.isBlank()) null else Pair(it.name, value)
         }.toTypedArray()
 
         return if (items.isEmpty()) {
@@ -907,6 +906,14 @@ abstract class AnimesDrive : DooPlay() {
     )
 
     companion object {
+        internal fun extractGenrePath(link: String): String {
+            val trimmed = link.trim()
+            return trimmed.toHttpUrlOrNull()
+                ?.encodedPath
+                ?.trim('/')
+                ?: trimmed.substringBefore('?').substringBefore('#').trim('/')
+        }
+
         private val EPISODE_NUMBER_REGEX = "(?:Epis[oó]dio\\s+)([0-9]+(?:\\.[0-9]+)?)".toRegex(RegexOption.IGNORE_CASE)
         private val FAST_SOURCE_TYPES = setOf("MP4", "DATA_VIDEO_SRC", "BLOGGER")
         private val HLS_CONTENT_TYPES = setOf("application/vnd.apple.mpegurl", "application/x-mpegurl")
