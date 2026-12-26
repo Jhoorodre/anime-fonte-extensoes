@@ -47,17 +47,22 @@ class AnitubeExtractor(
         .add("Sec-Fetch-Site", "same-site")
         .build()
 
-    private fun extractPublicidadeCode(response: String): String = response
+    internal fun extractPublicidadeCode(response: String): String = response
         .substringAfter("\"publicidade\"", "")
         .substringAfter('"')
         .substringBefore('"')
 
-    private fun normalizeLink(link: String): String = if (link.startsWith("//")) "https:$link" else link
+    internal fun normalizeLink(link: String): String = if (link.startsWith("//")) "https:$link" else link
 
     private suspend fun fetchPlayerInfo(
         link: String,
         linkHeaders: Headers,
+        depth: Int = 0,
     ): PlayerInfo {
+        if (depth > MAX_REDIRECT_DEPTH) {
+            throw IllegalStateException("Too many player redirects")
+        }
+
         val finalLink = normalizeLink(link)
         val response = client.newCall(GET(finalLink, headers = linkHeaders)).awaitSuccess()
         val docLink = response.useAsJsoup()
@@ -65,10 +70,12 @@ class AnitubeExtractor(
         // Handle meta refresh redirect
         val refresh = docLink.selectFirst("meta[http-equiv=refresh]")?.attr("content")
         if (!refresh.isNullOrBlank()) {
-            val newLink = refresh.substringAfter("=")
-            val newHeaders = linkHeaders.newBuilder().set("Referer", finalLink).build()
-            Log.d(tag, "Redirecting using meta refresh to $newLink")
-            return fetchPlayerInfo(newLink, newHeaders)
+            val newLink = extractMetaRefreshUrl(refresh)
+            if (!newLink.isNullOrBlank()) {
+                val newHeaders = linkHeaders.newBuilder().set("Referer", finalLink).build()
+                Log.d(tag, "Redirecting using meta refresh to $newLink")
+                return fetchPlayerInfo(newLink, newHeaders, depth + 1)
+            }
         }
 
         // Handle JavaScript redirect
@@ -80,7 +87,7 @@ class AnitubeExtractor(
                 .replace("\${token}", finalLink.toHttpUrl().queryParameter("t") ?: "")
             val newHeaders = linkHeaders.newBuilder().set("Referer", finalLink).build()
             Log.d(tag, "Redirecting using JavaScript to $newLink")
-            return fetchPlayerInfo(newLink, newHeaders)
+            return fetchPlayerInfo(newLink, newHeaders, depth + 1)
         }
 
         val novoEndereco = docLink.selectFirst("p:contains(Novo endereço)")
@@ -97,15 +104,22 @@ class AnitubeExtractor(
 
         val referer = docLink.location()
 
-        val playerUrl = docLink.selectFirst("iframe")?.attr("src")!!
+        val rawPlayerUrl = docLink.selectFirst("iframe")?.attr("src")
+            ?.takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("No player iframe found at $referer")
+        val playerUrl = normalizeLink(rawPlayerUrl)
 
         Log.d(tag, "Player url: $playerUrl")
         Log.d(tag, "Referer url: $referer")
 
+        val videoUrl = playerUrl.toHttpUrl().queryParameter("url")
+            ?.takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("No video url parameter found in $playerUrl")
+
         return PlayerInfo(
             playerUrl = playerUrl,
             referer = referer,
-            videoUrl = playerUrl.toHttpUrl().queryParameter("url")!!,
+            videoUrl = videoUrl,
         )
     }
 
@@ -124,20 +138,10 @@ class AnitubeExtractor(
                 ),
             ).awaitSuccess().bodyString()
 
-            val ads = ADS_URL_REGEX.find(body)?.groups?.get(1)?.value
-                ?.takeIf { it.startsWith("http") }
-                ?: throw IllegalStateException("No valid ADS URL found")
-
-            val adblock = body.substringAfter("$.post", "")
-                .substringAfter("'")
-                .substringBefore("'")
-                .takeIf { it.startsWith("http") }
-                ?: throw IllegalStateException("No valid ADBLOCK URL found")
-
-            ads to adblock
+            extractAdsAndAdblockUrls(body)
         } catch (e: Exception) {
             Log.e(tag, "Failed to get ADS/ADBLOCK URL: ${e.message}")
-            "https://widgets.outbrain.com/outbrain.js" to "https://ads.anitube.vip/adblock2.php"
+            DEFAULT_ADS_URL to DEFAULT_ADBLOCK_URL
         }
 
         val adsDeferred = adsContentCache[adsUrl] ?: CompletableDeferred<String>().let {
@@ -203,6 +207,28 @@ class AnitubeExtractor(
         }
     }
     companion object {
+        private const val MAX_REDIRECT_DEPTH = 8
+        internal const val DEFAULT_ADS_URL = "https://cdn.taboola.com/libtrc/unpkg/tfa.js"
+        internal const val DEFAULT_ADBLOCK_URL = "https://ads.animeyabu.net/adblock2.php"
+
         private val ADS_URL_REGEX = Regex("""(?:urlToFetch|ADS_URL)\s*=\s*['"]([^'"]+)['"]""")
+        private val ADBLOCK_URL_REGEX = Regex("""\$\.post\s*\(\s*['"]([^'"]+)['"]""")
+        private val META_REFRESH_URL_REGEX = Regex("""url\s*=\s*['"]?([^'";\s]+)['"]?""", RegexOption.IGNORE_CASE)
+
+        internal fun extractMetaRefreshUrl(content: String): String? = META_REFRESH_URL_REGEX.find(content)?.groupValues?.get(1)
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+
+        internal fun extractAdsAndAdblockUrls(body: String): Pair<String, String> {
+            val ads = ADS_URL_REGEX.find(body)?.groups?.get(1)?.value
+                ?.takeIf { it.startsWith("http") }
+                ?: throw IllegalStateException("No valid ADS URL found")
+
+            val adblock = ADBLOCK_URL_REGEX.find(body)?.groups?.get(1)?.value
+                ?.takeIf { it.startsWith("http") }
+                ?: throw IllegalStateException("No valid ADBLOCK URL found")
+
+            return ads to adblock
+        }
     }
 }

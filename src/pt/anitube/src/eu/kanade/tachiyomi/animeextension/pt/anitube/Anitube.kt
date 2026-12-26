@@ -47,7 +47,7 @@ abstract class Anitube :
                 .remove("preferred_quality")
                 .apply()
         }
-        CustomUrlPreferences.migrate(this, "preferred_domain", "https://www.anitube.vip")
+        CustomUrlPreferences.migrate(this, "preferred_domain", DEFAULT_BASE_URL)
     }
 
     override fun headersBuilder() = super.headersBuilder()
@@ -65,7 +65,7 @@ abstract class Anitube :
 
     override fun popularAnimeRequest(page: Int) = GET("$baseUrl/anime/page/$page", headers)
 
-    private fun popularAnimeSelector() = "div.lista_de_animes div.ani_loop_item_img > a"
+    private fun popularAnimeSelector() = POPULAR_ANIME_SELECTOR
 
     private fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
         setUrlWithoutDomain(element.absUrl("href"))
@@ -74,8 +74,7 @@ abstract class Anitube :
         thumbnail_url = img.attr("src")
     }
 
-    private fun popularAnimeNextPageSelector() = "div.pagination > a.current:not(:nth-last-child(2)) + a, " +
-        "div.pagination:not(:has(.current)):not(:has(a:first-child + a + a:last-child)) > a:last-child"
+    private fun popularAnimeNextPageSelector() = NEXT_PAGE_SELECTOR
 
     override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
 
@@ -90,7 +89,7 @@ abstract class Anitube :
 
     override fun latestUpdatesRequest(page: Int) = GET("$baseUrl/?page=$page", headers)
 
-    private fun latestUpdatesSelector() = "div.threeItensPerContent > div.epi_loop_item > a"
+    private fun latestUpdatesSelector() = LATEST_UPDATES_SELECTOR
 
     private fun latestUpdatesFromElement(element: Element) = popularAnimeFromElement(element)
 
@@ -229,7 +228,7 @@ abstract class Anitube :
         }
     }
 
-    private fun episodeListSelector() = "div.animepag_episodios_item > a"
+    private fun episodeListSelector() = EPISODE_LIST_SELECTOR
 
     private fun episodeFromElement(element: Element) = SEpisode.create().apply {
         setUrlWithoutDomain(element.absUrl("href"))
@@ -257,7 +256,7 @@ abstract class Anitube :
         val document = response.useAsJsoup()
 
         val videoElements = document
-            .select("div.video_container > a, div.playerContainer > a")
+            .select(VIDEO_CONTAINER_SELECTOR)
             .take(3) // Limit to 3 links maximum
 
         // Always use three resolutions: 480p, 720p, 1080p (SD, HD, FHD)
@@ -335,6 +334,14 @@ abstract class Anitube :
 
     companion object {
         const val PREFIX_SEARCH = "id:"
+        internal const val DEFAULT_BASE_URL = "https://www.gashita.info"
+        internal const val POPULAR_ANIME_SELECTOR = "div.lista_de_animes div.ani_loop_item_img > a"
+        internal const val LATEST_UPDATES_SELECTOR = "div.threeItensPerContent > div.epi_loop_item > a"
+        internal const val NEXT_PAGE_SELECTOR = "div.pagination > a.current:not(:nth-last-child(2)) + a, " +
+            "div.pagination:not(:has(.current)):not(:has(a:first-child + a + a:last-child)) > a:last-child"
+        internal const val EPISODE_LIST_SELECTOR = "div.animepag_episodios_item > a"
+        internal const val VIDEO_CONTAINER_SELECTOR = "div.video_container > a, div.playerContainer > a"
+
         private val DATE_FORMATTER by lazy { SimpleDateFormat("dd/MM/yyyy", Locale.ROOT) }
 
         private const val ACCEPT_LANGUAGE = "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"
