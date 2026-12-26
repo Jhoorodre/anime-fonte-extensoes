@@ -92,7 +92,7 @@ abstract class NewReiwa : AnimeHttpSource() {
                 ?: document.selectFirst("h1, h2.page-title")?.text()
                 ?: document.title().substringBefore(" –")
             setUrlWithoutDomain(document.location())
-            thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
+            thumbnail_url = thumbnailFromDocument(document)
             description = document.selectFirst("meta[property=og:description]")?.attr("content")
             genre = document.select("meta[property='article:section']").eachAttr("content").distinct().joinToString()
             status = when {
@@ -170,7 +170,7 @@ abstract class NewReiwa : AnimeHttpSource() {
         ).mapNotNull { it?.trim()?.takeIf { value -> value.isNotEmpty() && !value.equals("null", true) } }
             .firstOrNull().orEmpty()
         setUrlWithoutDomain(element.absUrl("href"))
-        thumbnail_url = element.selectFirst("img")?.let { image -> image.absUrl("data-lazy-src").ifEmpty { image.absUrl("src") } }
+        thumbnail_url = element.selectFirst("img")?.let(::imageUrl)
     }
 
     private fun isSeriesUrl(url: String): Boolean {
@@ -186,6 +186,44 @@ abstract class NewReiwa : AnimeHttpSource() {
     companion object {
         private val DRIVE_ID = Regex("[\\w-]{25,}")
         private val FOLDER_ID = Regex("/drive/folders/([\\w-]+)")
+
+        internal fun normalizeImageUrl(raw: String?): String? {
+            val url = raw?.trim().orEmpty()
+            val normalized = when {
+                url.startsWith("//") -> "https:$url"
+                url.startsWith("http://imgur.com/") -> url.replace("http://imgur.com/", "https://i.imgur.com/")
+                url.startsWith("https://imgur.com/") -> url.replace("https://imgur.com/", "https://i.imgur.com/")
+                else -> url
+            }
+            return normalized.takeIf { candidate ->
+                candidate.startsWith("http") && !candidate.startsWith("data:") &&
+                    !candidate.contains("/avatar/", true) && !candidate.contains("logotipo", true) &&
+                    !candidate.contains("cropped-logo", true)
+            }
+        }
+
+        internal fun imageUrl(image: Element): String? = sequenceOf(
+            "data-lazy-src",
+            "data-src",
+            "src",
+        ).mapNotNull { attr ->
+            image.attr(attr).takeIf { it.isNotBlank() }?.let { raw ->
+                image.absUrl(attr).ifEmpty { raw }
+            }
+        }.mapNotNull(::normalizeImageUrl).firstOrNull()
+
+        internal fun imageFromDocument(document: Document): String? = document
+            .select("article.single-page-article .entry img, article[id^=post-] .entry-content img")
+            .asSequence()
+            .mapNotNull(::imageUrl)
+            .firstOrNull()
+
+        internal fun thumbnailFromDocument(document: Document): String? = document
+            .selectFirst("meta[property=og:image]")
+            ?.takeIf { it.attr("content").isNotBlank() }
+            ?.let { meta -> meta.absUrl("content").ifEmpty { meta.attr("content") } }
+            ?.let(::normalizeImageUrl)
+            ?: imageFromDocument(document)
     }
 
     private fun animeFromDocument(document: Document, url: String): SAnime = SAnime.create().apply {
@@ -196,28 +234,6 @@ abstract class NewReiwa : AnimeHttpSource() {
         thumbnail_url = imageFromDocument(document)
         description = document.selectFirst("meta[property=og:description]")?.attr("content")
     }
-
-    private fun imageUrl(image: Element): String? = sequenceOf(
-        image.absUrl("data-lazy-src"),
-        image.absUrl("data-src"),
-        image.absUrl("src"),
-    ).map { url ->
-        when {
-            url.startsWith("//") -> "https:$url"
-            url.startsWith("http://imgur.com/") -> url.replace("http://imgur.com/", "https://i.imgur.com/")
-            url.startsWith("https://imgur.com/") -> url.replace("https://imgur.com/", "https://i.imgur.com/")
-            else -> url
-        }
-    }.firstOrNull { url ->
-        url.startsWith("http") && !url.startsWith("data:") &&
-            !url.contains("/avatar/", true) && !url.contains("logotipo", true) && !url.contains("cropped-logo", true)
-    }
-
-    private fun imageFromDocument(document: Document): String? = document
-        .select("article.single-page-article .entry img, article[id^=post-] .entry-content img")
-        .asSequence()
-        .mapNotNull(::imageUrl)
-        .firstOrNull()
 
     private fun debugAnime(type: String, anime: SAnime) {
         Log.d("NEWREIWA_THUMB_DEBUG", "TYPE=$type TITLE=${anime.title} ANIME_URL=${anime.url} THUMBNAIL_FINAL=${anime.thumbnail_url}")
