@@ -30,10 +30,18 @@ import org.jsoup.nodes.Element
 @Source
 abstract class AnimePlay : DooPlay() {
     // ============================== Popular ===============================
-    override fun popularAnimeUrl(page: Int): String = "$baseUrl/anime"
+    override fun popularAnimeSelector() = POPULAR_ANIME_SELECTOR
+
+    override fun popularAnimeUrl(page: Int) = if (page > 1) {
+        "$baseUrl/anime/page/$page?catalog_order=views"
+    } else {
+        "$baseUrl/anime?catalog_order=views"
+    }
+
+    override fun popularAnimeNextPageSelector() = NEXT_PAGE_SELECTOR
 
     // =============================== Latest ===============================
-    override fun latestUpdatesNextPageSelector() = "div.pagination > a.arrow_pag > i.fa-caret-right"
+    override fun latestUpdatesNextPageSelector() = NEXT_PAGE_SELECTOR
 
     override fun latestUpdatesFromElement(element: Element): SAnime = super.latestUpdatesFromElement(element).apply {
         url = episodeUrlToAnimeUrl(url)
@@ -79,7 +87,7 @@ abstract class AnimePlay : DooPlay() {
 
     override fun Document.getDescription(): String = select("$additionalInfoSelector p")
         .firstOrNull { !it.text().contains("Título Alternativo") }
-        ?.let { it.text() + "\n" }
+        ?.let { it.text().substringAfter("Sinopse: ") + "\n" }
         ?: ""
 
     fun Document.getAlternativeTitle(): String = select("$additionalInfoSelector p")
@@ -88,29 +96,41 @@ abstract class AnimePlay : DooPlay() {
         ?: ""
 
     override fun animeDetailsParse(document: Document): SAnime {
-        val sheader = document.selectFirst("div.sheader")!!
+        val sheader = document.selectFirst("div.sheader")
         return SAnime.create().apply {
             setUrlWithoutDomain(document.location())
-            sheader.selectFirst("div.poster > img")!!.let {
-                thumbnail_url = it.getImageUrl()
-                title = it.attr("alt").ifEmpty {
-                    sheader.selectFirst("div.data > h1")!!.text()
-                }.trim()
-            }
+            val posterImg = sheader?.selectFirst("div.poster > img")
+                ?: document.selectFirst("div.poster > img, div.single-poster img, img[itemprop=image]")
+            thumbnail_url = posterImg?.getImageUrl()?.takeIf(String::isNotBlank)
+                ?: document.selectFirst("meta[property=og:image]")?.let {
+                    it.attr("abs:content").ifBlank { it.attr("content") }
+                }?.takeIf(String::isNotBlank)
+            title = posterImg?.attr("alt")?.trim().orEmpty()
+                .ifEmpty { sheader?.selectFirst("div.data > h1, h1")?.text()?.trim().orEmpty() }
+                .ifEmpty { document.selectFirst("h1[itemprop=name], h1")?.text()?.trim().orEmpty() }
+                .ifEmpty { document.selectFirst("meta[property=og:title]")?.attr("content")?.trim().orEmpty() }
+                .ifEmpty { document.title().trim() }
 
-            genre = sheader.select("div.data div.sgeneros > a")
-                .eachText()
-                .joinToString()
+            val genreElements = sheader?.select("div.data div.sgeneros > a")
+                ?.takeIf { it.isNotEmpty() }
+                ?: document.select("div.sgeneros > a").takeIf { it.isNotEmpty() }
+                ?: document.select("div#single a[rel=tag][href*=/genre/]")
+            genre = genreElements.eachText().distinct().joinToString()
 
-            document.selectFirst("div#info")?.let { info ->
-                description = buildString {
-                    append(document.getDescription())
-                    append(document.getAlternativeTitle())
-                    additionalInfoItems.forEach {
-                        info.getInfo(it)?.let(::append)
+            val info = document.selectFirst("div#info")
+            description = buildString {
+                append(document.getDescription())
+                val altTitle = document.getAlternativeTitle()
+                if (altTitle.isNotEmpty()) {
+                    appendLine()
+                    append(altTitle)
+                }
+                if (info != null) {
+                    additionalInfoItems.forEach { item ->
+                        info.getInfo(item)?.let(::append)
                     }
                 }
-            }
+            }.trim()
         }
     }
 
@@ -132,15 +152,13 @@ abstract class AnimePlay : DooPlay() {
         val document = client.newCall(GET(episodeUrl, headers))
             .awaitSuccess()
             .useAsJsoup()
+        val animeqHosters = parseAnimeQHosters(document, episodeUrl)
+        if (animeqHosters.isNotEmpty()) return animeqHosters
+
         val players = document.select("ul#playeroptionsul li")
         return players.mapNotNull { player ->
             val title = player.selectFirst("span.title")?.text()?.trim().orEmpty()
-            val normalizedName = when (title.uppercase()) {
-                "SD" -> "360p"
-                "HD", "SD/HD", "SD / HD" -> "720p"
-                "FHD", "FULLHD", "FULLHD / HLS" -> "1080p"
-                else -> title
-            }
+            val normalizedName = normalizePlayerName(title)
             val payload = PlayerHosterPayload(
                 post = player.attr("data-post"),
                 nume = player.attr("data-nume"),
@@ -165,13 +183,21 @@ abstract class AnimePlay : DooPlay() {
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
     private suspend fun getPlayerVideos(payload: PlayerHosterPayload, episodeUrl: String): List<Video> {
-        val playerUrl = getPlayerUrl(payload, episodeUrl).takeIf(String::isNotBlank)
+        val rawUrl = payload.directUrl.takeIf(String::isNotBlank)
+            ?: getPlayerUrl(payload, episodeUrl)
+        val playerUrl = rawUrl.toAbsoluteUrl().takeIf { it.isNotBlank() && it.startsWith("http") }
             ?: return emptyList()
         val requestHeaders = headersWithReferer(episodeUrl)
 
         val videos = when {
             "blogger.com" in playerUrl -> bloggerExtractor.videosFromUrl(playerUrl, requestHeaders)
             playerUrl.contains("jwplayer", ignoreCase = true) -> videosFromJwPlayer(playerUrl, episodeUrl, payload.label)
+            playerUrl.contains(".mp4", ignoreCase = true) || "stream.php" in playerUrl -> {
+                val videoHeaders = headers.newBuilder()
+                    .set("Referer", "$baseUrl/")
+                    .build()
+                listOf(Video(videoUrl = playerUrl, videoTitle = payload.label, headers = videoHeaders))
+            }
             else -> emptyList()
         }
 
@@ -349,7 +375,7 @@ abstract class AnimePlay : DooPlay() {
                 .thenByDescending {
                     REGEX_QUALITY.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                 },
-        )
+        ).preferFirst { it.videoTitle.contains(quality) }
     }
 
     override fun Element.getImageUrl(): String {
@@ -367,10 +393,11 @@ abstract class AnimePlay : DooPlay() {
 
     @Serializable
     data class PlayerHosterPayload(
-        val post: String,
-        val nume: String,
-        val type: String,
-        val label: String,
+        val post: String = "",
+        val nume: String = "",
+        val type: String = "",
+        val label: String = "",
+        val directUrl: String = "",
     )
 
     @Serializable
@@ -390,6 +417,66 @@ abstract class AnimePlay : DooPlay() {
     )
 
     companion object {
+        const val POPULAR_ANIME_SELECTOR = "div#archive-content > article.item"
+        const val NEXT_PAGE_SELECTOR = "div.pagination > a.arrow_pag > i.fa-caret-right"
+        const val ANIMEQ_PLAYER_SELECTOR = "div.animeq-player__source[data-animeq-source]"
+
+        internal fun normalizePlayerName(raw: String): String = when (raw.trim().uppercase()) {
+            "SD" -> "360p"
+            "HD", "SD/HD", "SD / HD" -> "720p"
+            "FHD", "FULLHD", "FULLHD / HLS" -> "1080p"
+            else -> raw.trim()
+        }
+
+        internal fun extractPlayerName(player: Element): String {
+            val sourceIndex = player.attr("data-animeq-source")
+            val raw = player.selectFirst("iframe[title]")?.attr("title")?.takeIf(String::isNotBlank)
+                ?: player.closest("section.animeq-player, div.animeq-player")
+                    ?.selectFirst("button[data-animeq-switch=$sourceIndex]")
+                    ?.attr("data-source-name")
+                    ?.takeIf(String::isNotBlank)
+                ?: player.selectFirst("[data-video-title]")?.attr("data-video-title")?.takeIf(String::isNotBlank)
+                ?: return "Player"
+            return normalizePlayerName(raw).ifBlank { "Player" }
+        }
+
+        internal fun extractPlayerSourceUrl(player: Element): String {
+            val iframe = player.selectFirst("iframe")
+            val iframeUrl = iframe?.attr("abs:data-lazy-src")
+                ?.takeIf { it.isNotBlank() && !it.startsWith("about:") }
+                ?: iframe?.attr("abs:src")
+                    ?.takeIf { it.isNotBlank() && !it.startsWith("about:") }
+            if (!iframeUrl.isNullOrBlank()) return iframeUrl.replace("&amp;", "&")
+
+            val source = player.selectFirst("video source[src], source[src], video[src]")
+            if (source != null) {
+                val url = source.attr("abs:src").ifBlank { source.attr("src") }
+                if (url.isNotBlank()) return url.replace("&amp;", "&")
+            }
+
+            val videoJsHost = player.selectFirst("[data-video-src]") ?: return ""
+            return videoJsHost.attr("abs:data-video-src")
+                .ifBlank { videoJsHost.attr("data-video-src") }
+                .replace("&amp;", "&")
+        }
+
+        internal fun parseAnimeQHosters(document: Document, episodeUrl: String): List<Hoster> = document
+            .select(ANIMEQ_PLAYER_SELECTOR)
+            .mapNotNull { player ->
+                val sourceUrl = extractPlayerSourceUrl(player)
+                if (sourceUrl.isBlank()) return@mapNotNull null
+                val label = extractPlayerName(player)
+                val payload = PlayerHosterPayload(
+                    label = label,
+                    directUrl = sourceUrl,
+                )
+                Hoster(
+                    hosterUrl = episodeUrl,
+                    hosterName = label,
+                    internalData = Json.encodeToString(payload),
+                )
+            }
+
         private val REGEX_EPISODE_URL by lazy {
             Regex("""episodio/(.+)-episodio-\d+""")
         }

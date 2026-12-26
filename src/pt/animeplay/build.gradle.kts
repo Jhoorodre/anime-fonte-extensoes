@@ -4,19 +4,38 @@ plugins {
 
 yuzono {
     name = "AnimePlay"
-    versionCode = 12
+    versionCode = 13
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
     theme = "dooplay"
 
     source {
+        id = 3974766726104260721L
         name = "Anime Play"
         lang = "pt-BR"
-        baseUrl = "https://animeplay.cloud"
+        baseUrl = "https://animeq.cloud"
+    }
+}
+
+android {
+    sourceSets {
+        named("test") {
+            java.directories.clear()
+            java.directories.add("test")
+            kotlin.directories.clear()
+            kotlin.directories.add("test")
+        }
     }
 }
 
 dependencies {
     implementation(project(":lib:bloggerextractor"))
     implementation(project(":lib:playlistutils"))
+    testImplementation(libs.junit)
+    testImplementation(libs.bundles.common)
+    testImplementation(project(":extensions-lib"))
+}
+
+tasks.matching { it.name.startsWith("ksp") && it.name.endsWith("UnitTestKotlin") }.configureEach {
+    enabled = false
 }
