@@ -6,14 +6,14 @@ plugins {
 
 yuzono {
     name = "AnimesFHD"
-    versionCode = 8
+    versionCode = 9
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         name = "AnimesFHD"
         lang = "pt-BR"
-        baseUrl = "https://animesfhd.org"
+        baseUrl = "https://animesfhd.net"
     }
 }
 
