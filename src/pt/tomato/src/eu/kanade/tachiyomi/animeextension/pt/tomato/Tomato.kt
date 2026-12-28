@@ -20,7 +20,6 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import keiyoushi.annotation.Source
 import keiyoushi.utils.getPreferencesLazy
@@ -94,6 +93,20 @@ abstract class Tomato :
                 ?.takeIf(String::isNotEmpty)
         }
 
+    private val savedRefreshToken: String?
+        get() {
+            preferencesReady
+            return preferences.getString(PREF_REFRESH_TOKEN, null)
+                ?.trim()
+                ?.takeIf(String::isNotEmpty)
+        }
+
+    private val tokenExpiresAtMs: Long
+        get() {
+            preferencesReady
+            return preferences.getLong(PREF_TOKEN_EXPIRES_AT, 0L)
+        }
+
     private val userName: String?
         get() {
             preferencesReady
@@ -104,7 +117,25 @@ abstract class Tomato :
 
     private val titleCache = ConcurrentHashMap<Int, String>()
 
-    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
+    private val coverCache = ConcurrentHashMap<Int, String>()
+
+    private val hdCoverCache = ConcurrentHashMap<Int, String>()
+
+    private val popularPager = CatalogPager<Pair<Int, SAnime>>(
+        idOf = { it.first },
+        pageSize = CATALOG_PAGE_SIZE,
+        tags = POPULAR_CATALOG_TAGS,
+    )
+
+    private val latestPager = CatalogPager<Pair<Int, SAnime>>(
+        idOf = { it.first },
+        pageSize = CATALOG_PAGE_SIZE,
+        tags = LATEST_CATALOG_TAGS,
+    )
+
+    private val videoHeaders by lazy { headers.withVideoCdnHeaders() }
+
+    private val playlistUtils by lazy { PlaylistUtils(client, videoHeaders) }
 
     private val serverConfigLock = Any()
 
@@ -125,6 +156,12 @@ abstract class Tomato :
     @Volatile
     private var validatedToken: String? = null
 
+    @Volatile
+    private var lastFailedRefreshToken: String? = null
+
+    @Volatile
+    private var lastFailedRefreshAtMs: Long = 0L
+
     private var cachedDetails: AnimeDetailsContainerDto? = null
 
     private var detailsCachedAt = 0L
@@ -134,17 +171,131 @@ abstract class Tomato :
     private fun requireValidToken(): String {
         val token = userToken
             ?: error("Login necessário. Abra as configurações da extensão Tomato e entre com sua conta.")
+        if (preferences.getString(PREF_SESSION_VERSION, null) == SESSION_V3) {
+            val expiresAt = tokenExpiresAtMs.takeIf { it > 0L } ?: computeTokenExpiresAtMs(null, token)
+            if (isRefreshNeeded(expiresAt) && !savedRefreshToken.isNullOrBlank()) {
+                return refreshAccessToken(staleToken = token) ?: token
+            }
+            return token
+        }
         if (validatedToken == token) return token
 
         return synchronized(sessionLock) {
             if (validatedToken != token) {
                 check(validateSession(token)) {
-                    "Sua sessão da Tomato expirou. Entre novamente."
+                    SESSION_EXPIRED_MESSAGE
                 }
                 validatedToken = token
             }
             token
         }
+    }
+
+    private fun persistV3Session(
+        accessToken: String,
+        refreshToken: String?,
+        expiresInSeconds: Long?,
+        userName: String?,
+        sessionId: String? = null,
+    ) {
+        val expiresAtMs = computeTokenExpiresAtMs(expiresInSeconds, accessToken)
+        preferences.edit().apply {
+            putString(PREF_TOKEN, accessToken)
+            putString(PREF_SESSION_VERSION, SESSION_V3)
+            if (!refreshToken.isNullOrBlank()) {
+                putString(PREF_REFRESH_TOKEN, refreshToken)
+            }
+            if (!sessionId.isNullOrBlank()) {
+                putString(PREF_SESSION_ID, sessionId)
+            }
+            if (expiresAtMs > 0L) {
+                putLong(PREF_TOKEN_EXPIRES_AT, expiresAtMs)
+            } else {
+                remove(PREF_TOKEN_EXPIRES_AT)
+            }
+            if (!userName.isNullOrBlank()) {
+                putString(PREF_USER_NAME, userName)
+            }
+            apply()
+        }
+        lastFailedRefreshToken = null
+        lastFailedRefreshAtMs = 0L
+        markSessionValid(accessToken)
+    }
+
+    private fun refreshAccessToken(staleToken: String): String? = synchronized(sessionLock) {
+        val currentToken = userToken
+        if (!currentToken.isNullOrBlank() && currentToken != staleToken) {
+            return@synchronized currentToken
+        }
+
+        val refreshToken = savedRefreshToken ?: return@synchronized null
+        val now = System.currentTimeMillis()
+        if (refreshToken == lastFailedRefreshToken && now - lastFailedRefreshAtMs < REFRESH_FAIL_COOLDOWN_MS) {
+            return@synchronized null
+        }
+
+        val payload = RefreshRequestDto(
+            refreshToken = refreshToken,
+            deviceModel = Auth.deviceModel,
+        )
+        val request = POST(
+            "$configuredApiUrl/v3/auth/refresh",
+            headers.withNativeAuthHeaders(),
+            payload.toJsonRequestBody(),
+        )
+
+        val outcome = runCatching {
+            client.newCall(request).execute().use { res ->
+                val rawBody = res.body.string()
+                val parsed = runCatching { rawBody.parseAs<AuthResponseDto>() }.getOrNull()
+                Triple(res.code, res.isSuccessful, parsed)
+            }
+        }.getOrNull()
+
+        if (outcome == null) {
+            lastFailedRefreshToken = refreshToken
+            lastFailedRefreshAtMs = System.currentTimeMillis()
+            return@synchronized null
+        }
+
+        val (httpCode, isSuccessful, authRes) = outcome
+        val newAccessToken = authRes?.resolvedToken
+        if (isSuccessful && (authRes?.status == true || authRes?.statusCode == 4) && authRes.resolvedBanned.not() && !newAccessToken.isNullOrBlank()) {
+            persistV3Session(
+                accessToken = newAccessToken,
+                refreshToken = authRes.refreshToken?.takeIf(String::isNotBlank) ?: refreshToken,
+                expiresInSeconds = authRes.expiresIn,
+                userName = authRes.resolvedUserName,
+                sessionId = authRes.sessionId,
+            )
+            return@synchronized newAccessToken
+        }
+
+        validatedToken = null
+        lastFailedRefreshToken = refreshToken
+        lastFailedRefreshAtMs = System.currentTimeMillis()
+        if (isPermanentRefreshError(httpCode, authRes?.error?.code)) {
+            preferences.edit()
+                .remove(PREF_REFRESH_TOKEN)
+                .remove(PREF_TOKEN_EXPIRES_AT)
+                .apply()
+        }
+        null
+    }
+
+    private fun <T> executeWithAuthRefresh(
+        requestBuilder: (String) -> Request,
+        isStreamRequest: Boolean = false,
+        parser: (Response) -> T,
+    ): T {
+        val token = requireValidToken()
+        return performWithSingleRefresh(
+            initialToken = token,
+            execute = { current -> client.newCall(requestBuilder(current)).execute() },
+            refresh = ::refreshAccessToken,
+            isStreamRequest = isStreamRequest,
+        ).use(parser)
     }
 
     private fun markSessionValid(token: String) {
@@ -253,90 +404,345 @@ abstract class Tomato :
 
     private fun clearSession() {
         validatedToken = null
+        lastFailedRefreshToken = null
+        lastFailedRefreshAtMs = 0L
         preferences.edit()
             .remove(PREF_TOKEN)
+            .remove(PREF_REFRESH_TOKEN)
+            .remove(PREF_SESSION_ID)
+            .remove(PREF_TOKEN_EXPIRES_AT)
             .remove(PREF_USER_NAME)
+            .remove(PREF_SESSION_VERSION)
             .apply()
     }
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = if (hasValidSession()) super.getPopularAnime(page) else AnimesPage(listOf(loginRequiredAnime()), false)
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        if (!hasValidSession()) return AnimesPage(listOf(loginRequiredAnime()), false)
+        if (page <= 1) {
+            val feed = executeWithAuthRefresh(
+                requestBuilder = { token -> GET("$configuredApiUrl/v2/animes/feed", apiHeaders(token)) },
+                parser = { it.parseAs<FeedResponseDto>() },
+            )
+            populateFeedCaches(feed)
+            val emAltaSection = feed.data.firstOrNull { it.type == 3 || it.title.equals("Em alta", ignoreCase = true) }
+            val feedEntries = emAltaSection?.data?.mapNotNull { item ->
+                val id = item.animeId ?: item.epAnimeId ?: return@mapNotNull null
+                val title = titleCache[id] ?: item.animeName ?: item.name ?: item.title ?: "Anime #$id"
+                val anime = SAnime.create().apply {
+                    this.title = title
+                    thumbnail_url = resolveFeedCoverUrl(
+                        item = item,
+                        cachedCover = coverCache[id],
+                        isEpisodeSection = false,
+                        hdCover = hdCoverCache[id],
+                    )
+                    url = "/v2/anime/$id"
+                }
+                id to anime
+            }.orEmpty()
+            val seeded = popularPager.reset(feedEntries)
+            if (seeded.isNotEmpty()) {
+                val enriched = enrichAnimeList(seeded, maxFetch = MAX_ENRICH_FEED, budgetMs = ENRICH_FEED_BUDGET_MS)
+                prefetchCatalog(popularPager)
+                return AnimesPage(enriched, hasNextPage = popularPager.hasBufferedItems())
+            }
+        }
+        return loadCatalogPage(popularPager)
+    }
 
     override fun popularAnimeRequest(page: Int): Request {
         val token = requireValidToken()
-        return GET("$baseUrl/v2/animes/feed", apiHeaders(token))
+        return GET("$configuredApiUrl/v2/animes/feed", apiHeaders(token))
+    }
+
+    private fun storeCoverCache(animeId: Int, coverUrl: String?) {
+        val clean = coverUrl?.trim()?.takeIf(String::isNotEmpty) ?: return
+        if (isHdCoverUrl(clean)) {
+            hdCoverCache[animeId] = clean
+            coverCache[animeId] = clean
+        } else if (!hdCoverCache.containsKey(animeId)) {
+            val existing = coverCache[animeId]
+            if (existing.isNullOrBlank() || (isLowResOrEpisodeThumb(existing) && !isLowResOrEpisodeThumb(clean))) {
+                coverCache[animeId] = clean
+            }
+        }
+    }
+
+    private fun fetchDetailsForMetadata(animeId: Int, token: String): AnimeDetailsContainerDto? {
+        val container = try {
+            performWithSingleRefresh(
+                initialToken = token,
+                execute = { current ->
+                    client.newCall(GET("$configuredApiUrl/v2/anime/$animeId", apiHeaders(current))).execute()
+                },
+                refresh = ::refreshAccessToken,
+            ).use { response ->
+                runCatching { response.parseAs<AnimeDetailsContainerDto>() }.getOrNull()
+            }
+        } catch (e: IOException) {
+            if (e.message == SESSION_EXPIRED_MESSAGE) throw e
+            return null
+        } ?: return null
+
+        val details = container.animeDetails
+        if (details.animeName.isNotBlank()) {
+            titleCache[details.animeId] = details.animeName
+        }
+        storeCoverCache(details.animeId, details.officialCoverUrl())
+        return container
+    }
+
+    private fun enrichAnimeList(
+        items: List<Pair<Int, SAnime>>,
+        maxFetch: Int,
+        budgetMs: Long,
+    ): List<SAnime> {
+        val token = userToken ?: return items.map { it.second }
+        val startMs = SystemClock.elapsedRealtime()
+        var fetched = 0
+        var stopEnrich = false
+
+        return items.map { (id, anime) ->
+            val cachedTitle = titleCache[id]
+            val currentCover = resolvePreferredAnimeCover(
+                currentCover = anime.thumbnail_url,
+                cachedHdCover = hdCoverCache[id],
+                cachedPosterCover = coverCache[id],
+            )
+            var resolvedTitle = cachedTitle?.takeIf(String::isNotBlank) ?: anime.title
+            var resolvedCover = currentCover
+
+            val needsTitle = resolvedTitle.isBlank() || resolvedTitle.startsWith("Anime #")
+            val needsHdCover = isLowResOrEpisodeThumb(resolvedCover) && !hdCoverCache.containsKey(id)
+
+            if (!stopEnrich && (needsTitle || needsHdCover) && fetched < maxFetch && SystemClock.elapsedRealtime() - startMs < budgetMs) {
+                fetched++
+                val container = try {
+                    fetchDetailsForMetadata(id, token)
+                } catch (e: IOException) {
+                    if (e.message == SESSION_EXPIRED_MESSAGE) throw e
+                    stopEnrich = true
+                    null
+                }
+                if (container != null) {
+                    val details = container.animeDetails
+                    if (details.animeName.isNotBlank()) {
+                        resolvedTitle = details.animeName
+                    }
+                    details.officialCoverUrl()?.let { resolvedCover = it }
+                }
+            }
+
+            anime.apply {
+                title = resolvedTitle
+                thumbnail_url = resolvedCover
+            }
+        }
+    }
+
+    private fun populateFeedCaches(feed: FeedResponseDto) {
+        for (section in feed.data) {
+            val isPosterSection = isPosterFeedSection(section)
+            for (item in section.data) {
+                val id = item.animeId ?: item.epAnimeId ?: continue
+                val name = item.animeName ?: item.name ?: item.title
+                if (!name.isNullOrBlank()) {
+                    titleCache[id] = name
+                }
+                if (isPosterSection) {
+                    storeCoverCache(id, item.preferredCoverUrl(isEpisodeSection = false))
+                }
+            }
+        }
     }
 
     override fun popularAnimeParse(response: Response): AnimesPage {
         val feed = response.requireSuccess().parseAs<FeedResponseDto>()
 
-        // Mapeia previamente todos os títulos disponíveis nas outras seções do mesmo feed
-        for (section in feed.data) {
-            for (item in section.data) {
-                val id = item.animeId ?: item.epAnimeId
-                val name = item.animeName ?: item.name ?: item.title
-                if (id != null && !name.isNullOrBlank()) {
-                    titleCache[id] = name
-                }
-            }
-        }
+        populateFeedCaches(feed)
 
         // Filtra estritamente a seção "Em alta" (type: 3)
         val emAltaSection = feed.data.firstOrNull { it.type == 3 || it.title.equals("Em alta", ignoreCase = true) }
             ?: return AnimesPage(emptyList(), false)
 
-        val animeList = emAltaSection.data.mapNotNull { item ->
+        val entries = emAltaSection.data.mapNotNull { item ->
             val id = item.animeId ?: item.epAnimeId ?: return@mapNotNull null
             val title = titleCache[id] ?: item.animeName ?: item.name ?: item.title ?: "Anime #$id"
-            SAnime.create().apply {
+            val anime = SAnime.create().apply {
                 this.title = title
-                thumbnail_url = item.thumbnail ?: item.image ?: item.cover ?: item.banner
+                thumbnail_url = resolveFeedCoverUrl(
+                    item = item,
+                    cachedCover = coverCache[id],
+                    isEpisodeSection = false,
+                    hdCover = hdCoverCache[id],
+                )
                 url = "/v2/anime/$id"
             }
+            id to anime
         }
 
-        return AnimesPage(animeList, hasNextPage = false)
+        val enriched = enrichAnimeList(entries, maxFetch = MAX_ENRICH_FEED, budgetMs = ENRICH_FEED_BUDGET_MS)
+        return AnimesPage(enriched, hasNextPage = false)
     }
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = if (hasValidSession()) super.getLatestUpdates(page) else AnimesPage(listOf(loginRequiredAnime()), false)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        if (!hasValidSession()) return AnimesPage(listOf(loginRequiredAnime()), false)
+        if (page <= 1) {
+            val feed = executeWithAuthRefresh(
+                requestBuilder = { token -> GET("$configuredApiUrl/v2/animes/feed", apiHeaders(token)) },
+                parser = { it.parseAs<FeedResponseDto>() },
+            )
+            populateFeedCaches(feed)
+            val latestSection = feed.data.firstOrNull { it.type == 7 || it.title.equals("Novos episódios", ignoreCase = true) }
+            val feedEntries = latestSection?.data?.mapNotNull { item ->
+                val id = item.epAnimeId ?: item.animeId ?: return@mapNotNull null
+                val anime = SAnime.create().apply {
+                    title = titleCache[id] ?: item.animeName ?: item.name ?: item.title ?: "Anime #$id"
+                    thumbnail_url = resolveFeedCoverUrl(
+                        item = item,
+                        cachedCover = coverCache[id],
+                        isEpisodeSection = true,
+                        hdCover = hdCoverCache[id],
+                    )
+                    url = "/v2/anime/$id"
+                }
+                id to anime
+            }.orEmpty()
+            val seeded = latestPager.reset(feedEntries)
+            if (seeded.isNotEmpty()) {
+                val enriched = enrichAnimeList(seeded, maxFetch = MAX_ENRICH_FEED, budgetMs = ENRICH_FEED_BUDGET_MS)
+                prefetchCatalog(latestPager)
+                return AnimesPage(enriched, hasNextPage = latestPager.hasBufferedItems())
+            }
+        }
+        return loadCatalogPage(latestPager)
+    }
+
+    private fun fetchCatalogApiPage(tag: String, apiPage: Int): SearchResponseDto = executeWithAuthRefresh(
+        requestBuilder = { token ->
+            val requestDto = SearchRequestDto(
+                token = token,
+                search = "",
+                contentType = "anime",
+                page = apiPage,
+                tags = listOf(tag),
+            )
+            POST("$configuredApiUrl/v2/content/search", apiHeaders(token), requestDto.toJsonRequestBody())
+        },
+        parser = { it.parseAs<SearchResponseDto>() },
+    )
+
+    private fun prefetchCatalog(pager: CatalogPager<Pair<Int, SAnime>>) {
+        var attempts = 0
+        while (pager.needsMoreBuffer() && attempts < MAX_PREFETCH_ATTEMPTS) {
+            attempts++
+            val cursor = pager.cursor()
+            val tag = cursor.tag
+            if (cursor.exhausted || tag == null) break
+            val searchDto = try {
+                fetchCatalogApiPage(tag, cursor.apiPage)
+            } catch (e: IOException) {
+                if (e.message == SESSION_EXPIRED_MESSAGE) throw e
+                pager.skipTag(cursor.generation, cursor.tagIndex)
+                break
+            }
+            val entries = searchDto.result.map { item ->
+                if (item.name.isNotBlank()) {
+                    titleCache[item.id] = item.name
+                }
+                item.id to item.toSAnime().apply {
+                    thumbnail_url = resolvePreferredAnimeCover(
+                        currentCover = item.image,
+                        cachedHdCover = hdCoverCache[item.id],
+                        cachedPosterCover = coverCache[item.id],
+                    )
+                }
+            }
+            pager.appendApiPage(
+                expectedGeneration = cursor.generation,
+                expectedTagIndex = cursor.tagIndex,
+                apiPage = cursor.apiPage,
+                rawIds = searchDto.result.map { it.id },
+                filteredItems = entries,
+            )
+        }
+    }
+
+    private fun loadCatalogPage(pager: CatalogPager<Pair<Int, SAnime>>): AnimesPage {
+        prefetchCatalog(pager)
+        val slice = pager.takeSlice()
+        if (slice.isEmpty()) {
+            return AnimesPage(emptyList(), hasNextPage = false)
+        }
+        val enriched = enrichAnimeList(slice, maxFetch = MAX_ENRICH_CATALOG, budgetMs = ENRICH_CATALOG_BUDGET_MS)
+        if (!pager.hasBufferedItems()) {
+            prefetchCatalog(pager)
+        }
+        return AnimesPage(enriched, hasNextPage = pager.hasBufferedItems())
+    }
 
     override fun latestUpdatesRequest(page: Int): Request {
         val token = requireValidToken()
-        return GET("$baseUrl/v2/animes/feed", apiHeaders(token))
+        return GET("$configuredApiUrl/v2/animes/feed", apiHeaders(token))
     }
 
     override fun latestUpdatesParse(response: Response): AnimesPage {
         val feed = response.requireSuccess().parseAs<FeedResponseDto>()
+
+        populateFeedCaches(feed)
 
         // Filtra a seção "Novos episódios" (type: 7)
         val latestSection = feed.data.firstOrNull { it.type == 7 || it.title.equals("Novos episódios", ignoreCase = true) }
             ?: return AnimesPage(emptyList(), false)
 
         val seenIds = mutableSetOf<Int>()
-        val animeList = mutableListOf<SAnime>()
+        val entries = mutableListOf<Pair<Int, SAnime>>()
 
         for (item in latestSection.data) {
             val id = item.epAnimeId ?: item.animeId ?: continue
             if (seenIds.add(id)) {
-                animeList.add(
-                    SAnime.create().apply {
-                        title = item.animeName ?: "Anime #$id"
-                        thumbnail_url = item.thumbnail
+                entries.add(
+                    id to SAnime.create().apply {
+                        title = titleCache[id] ?: item.animeName ?: item.name ?: item.title ?: "Anime #$id"
+                        thumbnail_url = resolveFeedCoverUrl(
+                            item = item,
+                            cachedCover = coverCache[id],
+                            isEpisodeSection = true,
+                            hdCover = hdCoverCache[id],
+                        )
                         url = "/v2/anime/$id"
                     },
                 )
             }
         }
 
-        return AnimesPage(animeList, hasNextPage = false)
+        val enriched = enrichAnimeList(entries, maxFetch = MAX_ENRICH_FEED, budgetMs = ENRICH_FEED_BUDGET_MS)
+        return AnimesPage(enriched, hasNextPage = false)
     }
 
     // =============================== Search ===============================
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = if (hasValidSession()) super.getSearchAnime(page, query, filters) else AnimesPage(listOf(loginRequiredAnime()), false)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        if (!hasValidSession()) return AnimesPage(listOf(loginRequiredAnime()), false)
+        val genres = Filters.selectedGenres(filters)
+        return executeWithAuthRefresh(
+            requestBuilder = { token ->
+                val requestDto = SearchRequestDto(
+                    token = token,
+                    search = query.trim(),
+                    contentType = "anime",
+                    page = page - 1,
+                    tags = genres.takeIf { it.isNotEmpty() },
+                )
+                POST("$configuredApiUrl/v2/content/search", apiHeaders(token), requestDto.toJsonRequestBody())
+            },
+            parser = ::searchAnimeParse,
+        )
+    }
 
     override fun getFilterList() = Filters.FILTER_LIST
 
@@ -350,43 +756,62 @@ abstract class Tomato :
             page = page - 1,
             tags = genres.takeIf { it.isNotEmpty() },
         )
-        return POST("https://edge.betomato.com/v2/content/search", apiHeaders(token), requestDto.toJsonRequestBody())
+        return POST("$configuredApiUrl/v2/content/search", apiHeaders(token), requestDto.toJsonRequestBody())
     }
 
     override fun searchAnimeParse(response: Response): AnimesPage {
         val searchDto = response.requireSuccess().parseAs<SearchResponseDto>()
-        val animeList = searchDto.result.map { it.toSAnime() }
+        val entries = searchDto.result.map { item ->
+            item.id to item.toSAnime().apply {
+                thumbnail_url = resolvePreferredAnimeCover(
+                    currentCover = item.image,
+                    cachedHdCover = hdCoverCache[item.id],
+                    cachedPosterCover = coverCache[item.id],
+                )
+            }
+        }
+        val enriched = enrichAnimeList(entries, maxFetch = MAX_ENRICH_SEARCH, budgetMs = ENRICH_SEARCH_BUDGET_MS)
         val hasNextPage = searchDto.result.size >= 50
-        return AnimesPage(animeList, hasNextPage = hasNextPage)
+        return AnimesPage(enriched, hasNextPage = hasNextPage)
     }
 
     override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> = emptyList()
 
     // =========================== Anime Details ============================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime = if (anime.url == LOGIN_REQUIRED_URL) anime else super.getAnimeDetails(anime)
+    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+        if (anime.url == LOGIN_REQUIRED_URL) return anime
+        return executeWithAuthRefresh(
+            requestBuilder = { token -> GET("$configuredApiUrl${anime.url}", apiHeaders(token)) },
+            parser = ::animeDetailsParse,
+        )
+    }
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", apiHeaders())
+    override fun animeDetailsRequest(anime: SAnime): Request = GET("$configuredApiUrl${anime.url}", apiHeaders())
 
     override fun animeDetailsParse(response: Response): SAnime {
         val detailsContainer = response.requireSuccess().parseAs<AnimeDetailsContainerDto>()
         cacheDetails(detailsContainer)
         val details = detailsContainer.animeDetails
-        titleCache[details.animeId] = details.animeName
+        if (details.animeName.isNotBlank()) {
+            titleCache[details.animeId] = details.animeName
+        }
+        storeCoverCache(details.animeId, details.officialCoverUrl())
         return detailsContainer.toSAnime()
     }
 
     // ============================== Episodes ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", apiHeaders())
+    override fun episodeListRequest(anime: SAnime): Request = GET("$configuredApiUrl${anime.url}", apiHeaders())
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
         if (anime.url == LOGIN_REQUIRED_URL) return emptyList()
         val animeId = anime.url.substringAfterLast('/').toIntOrNull()
             ?: throw IllegalArgumentException("ID de anime Tomato inválido")
-        val details = cachedDetails(animeId) ?: client.newCall(episodeListRequest(anime)).awaitSuccess().use {
-            it.parseAs<AnimeDetailsContainerDto>().also(::cacheDetails)
-        }
+        val details = cachedDetails(animeId) ?: executeWithAuthRefresh(
+            requestBuilder = { token -> GET("$configuredApiUrl${anime.url}", apiHeaders(token)) },
+            parser = { it.parseAs<AnimeDetailsContainerDto>().also(::cacheDetails) },
+        )
         return loadEpisodes(details)
     }
 
@@ -398,50 +823,49 @@ abstract class Tomato :
         val episodesByNumber = linkedMapOf<Pair<Int, Float>, SEpisode>()
 
         seasons.sortedBy { it.seasonNumber ?: 1 }.forEach { season ->
-            var page = 0
-            while (true) {
-                val requestDto = SeasonEpisodesRequestDto(
-                    token = token,
-                    page = page,
-                    order = "ASC",
+            var offset = 0
+            while (offset < MAX_EPISODE_OFFSET) {
+                val episodesRes = executeWithAuthRefresh(
+                    requestBuilder = { current ->
+                        GET(
+                            "$configuredApiUrl/v3/seasons/${season.seasonId}/episodes?order=asc&limit=$EPISODE_PAGE_LIMIT&offset=$offset",
+                            apiHeaders(current),
+                        )
+                    },
+                    parser = { it.parseAs<SeasonEpisodesResponseDto>() },
                 )
-                val request = POST(
-                    "$baseUrl/season/${season.seasonId}/episodes",
-                    apiHeaders(token),
-                    requestDto.toJsonRequestBody(),
-                )
-
-                val episodesRes = client.newCall(request).execute().use {
-                    it.requireSuccess().parseAs<SeasonEpisodesResponseDto>()
-                }
-                val episodes = episodesRes.data
+                val episodes = episodesRes.resolvedEpisodes
                 if (episodes.isEmpty()) break
 
                 episodes.forEach { ep ->
+                    val epId = ep.resolvedId ?: return@forEach
+                    val epNumber = ep.resolvedNumber
+                    val epName = ep.resolvedName ?: "Episódio ${formatEpisode(epNumber)}"
                     val seasonNumber = season.seasonNumber ?: 1
                     val isDubbed = season.seasonDubbed == 1 || ep.dubbed == true
                     val lang = if (isDubbed) "Dublado" else "Legendado"
-                    val key = seasonNumber to ep.epNumber
+                    val key = seasonNumber to epNumber
                     val existing = episodesByNumber[key]
                     if (existing == null) {
                         episodesByNumber[key] = SEpisode.create().apply {
-                            name = "T${seasonNumber}E${formatEpisode(ep.epNumber)} - ${ep.epName}"
-                            episode_number = seasonNumber + ep.epNumber / 1000f
-                            url = "/v2/anime/episode/${ep.epId}/stream"
+                            name = "T${seasonNumber}E${formatEpisode(epNumber)} - $epName"
+                            episode_number = seasonNumber + epNumber / 1000f
+                            url = "/v3/episodes/$epId/stream"
                             scanlator = lang
                         }
                     } else if (lang !in existing.scanlator.orEmpty()) {
-                        existing.url += "?alternate=${ep.epId}"
+                        existing.url += "?alternate=$epId"
                         existing.scanlator = "${existing.scanlator} e $lang"
                     }
                 }
 
-                val totalCount = episodesRes.episodes ?: 0
-                val loadedCount = (page * 25) + episodes.size
-                if (episodes.size < 25 || (totalCount > 0 && loadedCount >= totalCount)) {
+                val hasMore = episodesRes.pagination?.hasMore
+                val totalCount = episodesRes.pagination?.total ?: 0
+                val loadedCount = offset + episodes.size
+                if (hasMore == false || episodes.size < EPISODE_PAGE_LIMIT || (totalCount > 0 && loadedCount >= totalCount)) {
                     break
                 }
-                page++
+                offset += EPISODE_PAGE_LIMIT
             }
         }
 
@@ -464,11 +888,24 @@ abstract class Tomato :
             alternateId?.let { add(it to languages.getOrNull(1)) }
         }
 
-        return streams.flatMap { (episodeId, language) ->
-            val request = GET("$baseUrl/v2/anime/episode/$episodeId/stream", apiHeaders())
-            val info = client.newCall(request).awaitSuccess().use { it.parseAs<EpisodeInfoDto>() }
+        val token = requireValidToken()
+        val videos = streams.flatMap { (episodeId, language) ->
+            val info = executeWithAuthRefresh(
+                requestBuilder = { current ->
+                    GET(
+                        "$configuredApiUrl/v3/episodes/$episodeId/stream",
+                        headers.withStreamHeaders(current),
+                    )
+                },
+                isStreamRequest = true,
+                parser = { it.parseAs<EpisodeInfoDto>() },
+            )
             info.toVideos(language)
-        }.sortVideos().toHosterList()
+        }
+        if (videos.isEmpty()) {
+            throw IOException("Nenhum stream disponível para este episódio.")
+        }
+        return videos.sortVideos().toHosterList()
     }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty().sortVideos()
@@ -477,16 +914,17 @@ abstract class Tomato :
 
     override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
 
-    private fun EpisodeInfoDto.toVideos(language: String? = null): List<Video> {
+    internal fun EpisodeInfoDto.toVideos(language: String? = null): List<Video> {
+        val streamSet = streams ?: return emptyList()
         val videoList = mutableListOf<Video>()
 
-        val streams = listOfNotNull(
-            streams.fhd?.takeIf { it.isNotBlank() }?.let { it to "1080p" },
-            streams.mhd?.takeIf { it.isNotBlank() }?.let { it to "720p" },
-            streams.shd?.takeIf { it.isNotBlank() }?.let { it to "480p" },
+        val streamEntries = listOfNotNull(
+            streamSet.fhd?.takeIf { it.isNotBlank() }?.let { it to "1080p" },
+            streamSet.mhd?.takeIf { it.isNotBlank() }?.let { it to "720p" },
+            streamSet.shd?.takeIf { it.isNotBlank() }?.let { it to "480p" },
         )
 
-        for ((streamUrl, label) in streams) {
+        for ((streamUrl, label) in streamEntries) {
             val isHls = streamUrl.contains(".m3u8", ignoreCase = true)
             if (isHls) {
                 val hlsVideos = runCatching {
@@ -499,10 +937,10 @@ abstract class Tomato :
                 if (hlsVideos.isNotEmpty()) {
                     videoList.addAll(hlsVideos)
                 } else {
-                    videoList.add(Video(videoUrl = streamUrl, videoTitle = videoLabel(language, label), headers = headers))
+                    videoList.add(Video(videoUrl = streamUrl, videoTitle = videoLabel(language, label), headers = videoHeaders))
                 }
             } else {
-                videoList.add(Video(videoUrl = streamUrl, videoTitle = videoLabel(language, label), headers = headers))
+                videoList.add(Video(videoUrl = streamUrl, videoTitle = videoLabel(language, label), headers = videoHeaders))
             }
         }
 
@@ -552,15 +990,18 @@ abstract class Tomato :
         context: Context,
         accountStatusPref: EditTextPreference? = null,
     ) {
+        val generatedRefreshToken = Auth.generateRefreshToken()
         val payload = LoginRequestDto(
             email = email,
             password = pass,
             verification = captchaToken,
             fingerprint = Auth.deviceFingerprint,
+            deviceModel = Auth.deviceModel,
+            refreshToken = generatedRefreshToken,
         )
 
         val request = POST(
-            "$configuredApiUrl/login/",
+            "$configuredApiUrl/v3/auth/login",
             headers.withNativeAuthHeaders(),
             payload.toJsonRequestBody(),
         )
@@ -573,20 +1014,26 @@ abstract class Tomato :
             }
 
             override fun onResponse(call: Call, response: Response) {
-                val bodyStr = response.body.string()
-                val authRes = runCatching { bodyStr.parseAs<AuthResponseDto>() }.getOrNull()
+                val (httpCode, isSuccessful, authRes) = response.use { res ->
+                    val parsed = runCatching { res.body.string().parseAs<AuthResponseDto>() }.getOrNull()
+                    Triple(res.code, res.isSuccessful, parsed)
+                }
                 handler.post {
-                    if (authRes?.statusCode == 4 && !authRes.token.isNullOrBlank()) {
-                        val name = authRes.userName ?: "Usuário"
-                        preferences.edit()
-                            .putString(PREF_TOKEN, authRes.token)
-                            .putString(PREF_USER_NAME, name)
-                            .apply()
-                        markSessionValid(authRes.token)
+                    val token = authRes?.resolvedToken
+                    val succeeded = isSuccessful && (authRes?.status == true || authRes?.statusCode == 4) && authRes.resolvedBanned.not() && !token.isNullOrBlank()
+                    if (succeeded && token != null) {
+                        val name = authRes.resolvedUserName ?: "Usuário"
+                        persistV3Session(
+                            accessToken = token,
+                            refreshToken = authRes.refreshToken?.takeIf(String::isNotBlank) ?: generatedRefreshToken,
+                            expiresInSeconds = authRes.expiresIn,
+                            userName = name,
+                            sessionId = authRes.sessionId,
+                        )
                         accountStatusPref?.summary = "Conectado como: $name"
                         Toast.makeText(context, "Login realizado com sucesso! Bem-vindo(a), $name", Toast.LENGTH_LONG).show()
                     } else {
-                        val msg = authRes?.message ?: "Falha na autenticação (Código: ${authRes?.statusCode})"
+                        val msg = resolveAuthErrorMessage(authRes, registering = false, httpCode = httpCode)
                         Toast.makeText(context, "Erro no login: $msg", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -602,16 +1049,19 @@ abstract class Tomato :
         context: Context,
         accountStatusPref: EditTextPreference? = null,
     ) {
+        val generatedRefreshToken = Auth.generateRefreshToken()
         val payload = RegisterRequestDto(
             username = username,
             email = email,
             password = pass,
             verification = captchaToken,
             fingerprint = Auth.deviceFingerprint,
+            deviceModel = Auth.deviceModel,
+            refreshToken = generatedRefreshToken,
         )
 
         val request = POST(
-            "$configuredApiUrl/register/",
+            "$configuredApiUrl/v3/auth/register",
             headers.withNativeAuthHeaders(),
             payload.toJsonRequestBody(),
         )
@@ -624,19 +1074,26 @@ abstract class Tomato :
             }
 
             override fun onResponse(call: Call, response: Response) {
-                val bodyStr = response.body.string()
-                val authRes = runCatching { bodyStr.parseAs<AuthResponseDto>() }.getOrNull()
+                val (httpCode, isSuccessful, authRes) = response.use { res ->
+                    val parsed = runCatching { res.body.string().parseAs<AuthResponseDto>() }.getOrNull()
+                    Triple(res.code, res.isSuccessful, parsed)
+                }
                 handler.post {
-                    if (authRes?.statusCode == 4 && !authRes.token.isNullOrBlank()) {
-                        preferences.edit()
-                            .putString(PREF_TOKEN, authRes.token)
-                            .putString(PREF_USER_NAME, username)
-                            .apply()
-                        markSessionValid(authRes.token)
-                        accountStatusPref?.summary = "Conectado como: $username"
+                    val token = authRes?.resolvedToken
+                    val succeeded = isSuccessful && (authRes?.status == true || authRes?.statusCode == 4) && authRes.resolvedBanned.not() && !token.isNullOrBlank()
+                    if (succeeded && token != null) {
+                        val name = authRes.resolvedUserName ?: username
+                        persistV3Session(
+                            accessToken = token,
+                            refreshToken = authRes.refreshToken?.takeIf(String::isNotBlank) ?: generatedRefreshToken,
+                            expiresInSeconds = authRes.expiresIn,
+                            userName = name,
+                            sessionId = authRes.sessionId,
+                        )
+                        accountStatusPref?.summary = "Conectado como: $name"
                         Toast.makeText(context, "Conta criada e conectada com sucesso!", Toast.LENGTH_LONG).show()
                     } else {
-                        val msg = authRes?.message ?: "Falha ao criar conta (Código: ${authRes?.statusCode})"
+                        val msg = resolveAuthErrorMessage(authRes, registering = true, httpCode = httpCode)
                         Toast.makeText(context, "Erro no cadastro: $msg", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -729,7 +1186,13 @@ abstract class Tomato :
                 val token = (newValue as? String)?.trim()?.removePrefix("Bearer ")?.takeIf { it.isNotBlank() }
                 validatedToken = null
                 if (token != null) {
-                    preferences.edit().putString(PREF_TOKEN, token).apply()
+                    preferences.edit()
+                        .putString(PREF_TOKEN, token)
+                        .remove(PREF_REFRESH_TOKEN)
+                        .remove(PREF_SESSION_ID)
+                        .remove(PREF_TOKEN_EXPIRES_AT)
+                        .remove(PREF_SESSION_VERSION)
+                        .apply()
                     summary = "${token.take(15)}..."
                     validateSavedSession(context, accountStatusPref)
                 } else {
@@ -741,7 +1204,7 @@ abstract class Tomato :
         }
         screen.addPreference(tokenPref)
 
-        if (!userToken.isNullOrBlank()) {
+        if (!userToken.isNullOrBlank() && preferences.getString(PREF_SESSION_VERSION, null) != SESSION_V3) {
             validateSavedSession(context, accountStatusPref)
         }
 
@@ -797,9 +1260,54 @@ abstract class Tomato :
         private const val LOGIN_REQUIRED_URL = "/login-required"
         private const val LOGIN_REQUIRED_TITLE = "🔐 Login necessário"
         private const val LOGIN_REQUIRED_DESCRIPTION = "Entre na sua conta Tomato pelas configurações da extensão para acessar o catálogo. Configurações → Ação → Fazer Login"
-        private const val COMPATIBLE_APP_VERSION = "1.4.3"
+        private const val COMPATIBLE_APP_VERSION = "1.6.5"
+        private const val EPISODE_PAGE_LIMIT = 100
+        private const val MAX_EPISODE_OFFSET = 10_000
+        private const val MAX_ENRICH_FEED = 12
+        private const val MAX_ENRICH_CATALOG = 12
+        private const val MAX_ENRICH_SEARCH = 8
+        private const val CATALOG_PAGE_SIZE = 12
+        private const val MAX_PREFETCH_ATTEMPTS = 4
+        private val POPULAR_CATALOG_TAGS = listOf(
+            "Ação",
+            "Shounen",
+            "Aventura",
+            "Fantasia",
+            "Comédia",
+            "Drama",
+            "Romance",
+            "Sobrenatural",
+            "Sci-Fi",
+            "Slice Of Life",
+            "Escolar",
+            "Dublado",
+            "Ecchi",
+        )
+        private val LATEST_CATALOG_TAGS = listOf(
+            "Fantasia",
+            "Comédia",
+            "Ação",
+            "Romance",
+            "Drama",
+            "Aventura",
+            "Sobrenatural",
+            "Shounen",
+            "Sci-Fi",
+            "Slice Of Life",
+            "Escolar",
+            "Dublado",
+            "Ecchi",
+        )
+        private const val ENRICH_FEED_BUDGET_MS = 4_500L
+        private const val ENRICH_CATALOG_BUDGET_MS = 8_000L
+        private const val ENRICH_SEARCH_BUDGET_MS = 3_500L
+        private const val SESSION_V3 = "v3"
+        private const val PREF_SESSION_VERSION = "pref_session_version"
         private const val DETAILS_CACHE_TTL_MS = 30_000L
         private const val PREF_TOKEN = "pref_user_token"
+        private const val PREF_REFRESH_TOKEN = "pref_refresh_token"
+        private const val PREF_SESSION_ID = "pref_session_id"
+        private const val PREF_TOKEN_EXPIRES_AT = "pref_token_expires_at_ms"
         private const val PREF_USER_NAME = "pref_user_name"
         private const val PREF_ACCOUNT_STATUS = "pref_account_status"
         private const val PREF_AUTH_ACTION = "pref_auth_action"

@@ -1,10 +1,14 @@
 package eu.kanade.tachiyomi.animeextension.pt.tomato
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import okhttp3.Headers
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
-import org.json.JSONObject
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -14,6 +18,87 @@ import java.util.zip.InflaterInputStream
 
 internal const val PROD_API_URL = "https://prod-api.tomatoanimes.com"
 internal const val OFFICIAL_CONNECT_TIMEOUT_MS = 8_000
+internal const val REFRESH_SKEW_MS = 60_000L
+internal const val REFRESH_FAIL_COOLDOWN_MS = 15_000L
+internal const val SESSION_EXPIRED_MESSAGE =
+    "Sua sessão da Tomato expirou. Abra as configurações da extensão e faça login novamente."
+
+private val BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+private fun decodeBase64Url(input: String): ByteArray? {
+    val clean = input.trim().trimEnd('=')
+    if (clean.isEmpty()) return null
+    val out = ArrayList<Byte>((clean.length * 3) / 4)
+    var buffer = 0
+    var bits = 0
+    for (ch in clean) {
+        val idx = BASE64URL_ALPHABET.indexOf(ch)
+        if (idx < 0) return null
+        buffer = (buffer shl 6) or idx
+        bits += 6
+        if (bits >= 8) {
+            bits -= 8
+            out.add(((buffer shr bits) and 0xFF).toByte())
+        }
+    }
+    return out.toByteArray()
+}
+
+internal fun computeTokenExpiresAtMs(
+    expiresInSeconds: Long?,
+    accessToken: String?,
+    nowMs: Long = System.currentTimeMillis(),
+): Long {
+    if (expiresInSeconds != null && expiresInSeconds > 0L) {
+        return nowMs + expiresInSeconds * 1_000L
+    }
+    val payloadSegment = accessToken
+        ?.trim()
+        ?.removePrefix("Bearer ")
+        ?.split('.')
+        ?.getOrNull(1)
+        ?: return 0L
+    return runCatching {
+        val json = decodeBase64Url(payloadSegment)?.toString(Charsets.UTF_8) ?: return 0L
+        val exp = (Json.parseToJsonElement(json).jsonObject["exp"] as? JsonPrimitive)
+            ?.contentOrNull
+            ?.toLongOrNull()
+            ?: return 0L
+        if (exp > 0L) exp * 1_000L else 0L
+    }.getOrDefault(0L)
+}
+
+internal fun isRefreshNeeded(
+    tokenExpiresAtMs: Long,
+    nowMs: Long = System.currentTimeMillis(),
+    skewMs: Long = REFRESH_SKEW_MS,
+): Boolean = tokenExpiresAtMs > 0L && nowMs + skewMs >= tokenExpiresAtMs
+
+internal fun isPermanentRefreshError(httpCode: Int, errorCode: String?): Boolean = httpCode == 401 && errorCode?.lowercase() in setOf(
+    "invalid_refresh_token",
+    "session_revoked",
+    "account_deleted",
+)
+
+internal fun performWithSingleRefresh(
+    initialToken: String,
+    execute: (String) -> Response,
+    refresh: (String) -> String?,
+    isStreamRequest: Boolean = false,
+): Response {
+    val first = execute(initialToken)
+    if (first.code != 401) {
+        return first.requireSuccess(isStreamRequest = isStreamRequest)
+    }
+    first.close()
+    val renewed = refresh(initialToken) ?: throw IOException(SESSION_EXPIRED_MESSAGE)
+    val second = execute(renewed)
+    if (second.code == 401) {
+        second.close()
+        throw IOException(SESSION_EXPIRED_MESSAGE)
+    }
+    return second.requireSuccess(isStreamRequest = isStreamRequest)
+}
 private const val EDGE_API_HOST = "edge.betomato.com"
 private const val PROD_API_HOST = "prod-api.tomatoanimes.com"
 private const val OFFICIAL_USER_AGENT = "okhttp/4.11.0"
@@ -38,6 +123,16 @@ internal fun Headers.withNativeAuthHeaders(): Headers = newBuilder()
     .set("Accept", "application/json")
     .set("User-Agent", NATIVE_USER_AGENT)
     .removeAll("Authorization")
+    .build()
+
+internal fun Headers.withStreamHeaders(token: String?): Headers = withBearer(token)
+    .newBuilder()
+    .set("User-Agent", "tomato-android")
+    .set("Content-Type", "application/json")
+    .build()
+
+internal fun Headers.withVideoCdnHeaders(): Headers = Headers.Builder()
+    .set("Accept", "*/*")
     .build()
 
 internal fun Request.withOfficialClientHeaders(appVersion: String): Request {
@@ -65,6 +160,7 @@ internal fun Request.usesOfficialClientContract(): Boolean {
     return path == "/v2/animes/feed" ||
         path == "/v2/content/search" ||
         (path.startsWith("/v2/anime/") && !path.endsWith("/stream")) ||
+        (path.startsWith("/v3/seasons/") && path.endsWith("/episodes")) ||
         (path.startsWith("/season/") && path.endsWith("/episodes"))
 }
 
@@ -92,19 +188,37 @@ internal fun Response.decodeContentEncoding(): Response {
         .build()
 }
 
-internal fun Response.requireSuccess(): Response {
+internal fun Response.requireSuccess(isStreamRequest: Boolean = false): Response {
     if (isSuccessful) return this
 
     val apiMessage = runCatching {
-        val body = JSONObject(peekBody(MAX_ERROR_BODY_BYTES).string())
-        sequenceOf("message", "status", "error", "detail")
-            .mapNotNull { body.opt(it) as? String }
+        val raw = peekBody(MAX_ERROR_BODY_BYTES).string()
+        val obj = Json.parseToJsonElement(raw).jsonObject
+        val nested = (obj["error"] as? JsonObject)?.get("message") as? JsonPrimitive
+        sequenceOf(nested, obj["message"], obj["status"], obj["error"], obj["detail"])
+            .filterIsInstance<JsonPrimitive>()
+            .filter(JsonPrimitive::isString)
+            .mapNotNull(JsonPrimitive::contentOrNull)
             .map(String::trim)
             .firstOrNull(String::isNotEmpty)
     }.getOrNull()
 
     val message = when {
-        code == 401 || code == 403 -> "Sua sessão da Tomato expirou. Entre novamente."
+        isStreamRequest && code == 423 ->
+            "O servidor bloqueou o stream (HTTP 423 — verificação de integridade do app oficial Tomato)."
+        isStreamRequest && code == 403 -> {
+            val detail = apiMessage?.replace(Regex("[\\r\\n]+"), " ")?.take(200)
+            "Acesso negado ao stream do episódio (HTTP 403${if (!detail.isNullOrBlank()) ": $detail" else ""}). O servidor pode exigir assinatura de integridade do app oficial Tomato 1.6.5."
+        }
+        code == 401 -> SESSION_EXPIRED_MESSAGE
+        code == 403 -> {
+            val detail = apiMessage?.replace(Regex("[\\r\\n]+"), " ")?.take(200)
+            if (!detail.isNullOrBlank()) {
+                "Acesso negado pela Tomato (HTTP 403: $detail)."
+            } else {
+                "Acesso negado pela Tomato (HTTP 403)."
+            }
+        }
         code == 429 -> "Muitas solicitações à Tomato. Tente novamente em instantes."
         code in 500..599 -> "Servidor Tomato indisponível. Tente novamente mais tarde."
         !apiMessage.isNullOrBlank() -> apiMessage.replace(Regex("[\\r\\n]+"), " ").take(300)
@@ -112,6 +226,69 @@ internal fun Response.requireSuccess(): Response {
     }
     close()
     throw IOException(message)
+}
+
+internal fun resolveAuthErrorMessage(authRes: AuthResponseDto?, registering: Boolean, httpCode: Int = 0): String {
+    if (authRes?.resolvedBanned == true) {
+        val reason = authRes.resolvedBanReason
+        return if (reason != null) "Conta banida: $reason" else "Conta banida na Tomato."
+    }
+    val errCode = authRes?.error?.code?.lowercase()
+    val errMsg = authRes?.error?.message?.takeIf(String::isNotBlank)
+    return when {
+        httpCode == 404 ->
+            if (registering) {
+                "Rota de cadastro indisponível no servidor (HTTP 404)."
+            } else {
+                "Rota de login indisponível no servidor (HTTP 404)."
+            }
+        httpCode == 423 || errCode == "account_locked" ->
+            "Acesso bloqueado pelo servidor (HTTP 423 — verificação do app oficial Tomato necessária)."
+        httpCode == 422 || authRes?.statusCode == 30 ->
+            "Falha na verificação do hCaptcha. Resolva o desafio novamente."
+        httpCode == 409 || authRes?.statusCode == 9 ->
+            "Já existe uma conta cadastrada com este e-mail ou usuário."
+        httpCode == 401 ->
+            "E-mail ou senha inválidos."
+        httpCode == 403 ->
+            if (registering) {
+                "Cadastro negado pelo servidor (HTTP 403)."
+            } else {
+                "Login negado pelo servidor (HTTP 403)."
+            }
+        httpCode == 429 ->
+            "Muitas tentativas. Aguarde alguns instantes e tente novamente."
+        httpCode == 400 || authRes?.statusCode == 1 || authRes?.statusCode == 10 ->
+            errMsg ?: if (registering) {
+                "Dados inválidos para cadastro (HTTP ${if (httpCode > 0) httpCode else 400})."
+            } else {
+                "Dados inválidos ou verificação hCaptcha recusada. Verifique e-mail/senha ou use Token Manual."
+            }
+        httpCode in 500..599 ->
+            "Servidor Tomato indisponível (HTTP $httpCode). Tente novamente mais tarde."
+        authRes?.statusCode == 8 -> "Erro ao criar conta. Tente novamente mais tarde."
+        authRes?.statusCode == 11 || authRes?.statusCode == 12 -> "Nome de usuário inválido."
+        !errMsg.isNullOrBlank() -> errMsg
+        !authRes?.message.isNullOrBlank() -> authRes!!.message!!
+        authRes == null && httpCode > 0 ->
+            if (registering) {
+                "Resposta inválida do servidor ao cadastrar (HTTP $httpCode)."
+            } else {
+                "Resposta inválida do servidor ao entrar (HTTP $httpCode)."
+            }
+        authRes?.statusCode != null ->
+            if (registering) {
+                "Falha ao criar conta (Código: ${authRes.statusCode})."
+            } else {
+                "Falha na autenticação (Código: ${authRes.statusCode})."
+            }
+        else ->
+            if (registering) {
+                "Falha ao criar conta${if (httpCode > 0) " (HTTP $httpCode)" else "."}"
+            } else {
+                "Falha na autenticação${if (httpCode > 0) " (HTTP $httpCode)" else "."}"
+            }
+    }
 }
 
 private fun Request.canRetry(): Boolean {
