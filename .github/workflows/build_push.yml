@@ -98,6 +98,9 @@ jobs:
       - name: Validate Inspector fetcher
         run: PYTHONPATH=.github/scripts python ./.github/scripts/test_fetch_inspector.py
 
+      - name: Run upstream sync deletion guards
+        run: python3 ./.github/scripts/test_sync_upstream_deletions.py
+
       - id: generate-matrices
         name: Create output matrices
         env:

@@ -195,13 +195,15 @@ jobs:
           cache-read-only: false
 
       - name: Test upstream deletion & regression guards
+        id: guards
         if: steps.check_upstream.outputs.has_changes == 'true'
         run: |
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), f"Python >= 3.11 required, got {sys.version}"'
           python3 -m venv "$RUNNER_TEMP/nox-publish-venv"
           "$RUNNER_TEMP/nox-publish-venv/bin/python" -m pip install -q --require-hashes --only-binary=:all: --requirement .github/scripts/requirements-publish.txt
           export NOX_PUBLISH_PYTHON="$RUNNER_TEMP/nox-publish-venv/bin/python"
-          python .github/scripts/test_sync_upstream_deletions.py
-          python .github/scripts/test_sync_regression_suite.py
+          python3 .github/scripts/test_sync_upstream_deletions.py
+          python3 .github/scripts/test_sync_regression_suite.py
 
       - name: Sync upstream (Nox-wins)
         id: sync
@@ -249,6 +251,7 @@ jobs:
             echo "- Check reason: \`${{ needs.check.outputs.reason }}\`"
             echo "- Upstream SHA: \`${{ needs.check.outputs.upstream_sha }}\`"
             echo "- Has changes: \`${{ steps.check_upstream.outputs.has_changes || 'false' }}\`"
+            echo "- Guards conclusion: \`${{ steps.guards.conclusion || 'skipped' }}\`"
             echo "- Sync conclusion: \`${{ steps.sync.conclusion || 'skipped' }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 

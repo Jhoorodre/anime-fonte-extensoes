@@ -871,6 +871,35 @@ def detect_indirect_impacts(upstream_units: list[str]) -> set[str]:
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+def _urlopen_with_retry(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: int = 10,
+    attempts: int = 3,
+    base_delay: float = 1.0,
+) -> bytes:
+    """Fetch URL bytes with bounded exponential backoff on transient HTTP/network errors."""
+    req = urllib.request.Request(url, headers=headers or {"User-Agent": "Nox-Sync/1.0"})
+    transient_codes = {429, 500, 502, 503, 504}
+    last_err: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as err:
+            last_err = err
+            if err.code not in transient_codes or attempt == attempts:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError) as err:
+            last_err = err
+            if attempt == attempts:
+                raise
+        time.sleep(base_delay * attempt)
+    assert last_err is not None
+    raise last_err
+
+
 def fetch_deployed_version_codes(
     catalog_file: str | None = None,
     distribution_dir: str | None = None,
@@ -891,10 +920,7 @@ def fetch_deployed_version_codes(
         try:
             raw = None
             if kind == "url":
-                import urllib.request
-                req = urllib.request.Request(target, headers={"User-Agent": "Nox-Sync/1.0"})
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    raw = resp.read().decode("utf-8")
+                raw = _urlopen_with_retry(target, timeout=10, attempts=3, base_delay=1.5).decode("utf-8")
             elif kind == "file":
                 p = Path(target)
                 if p.is_file():
@@ -1913,10 +1939,43 @@ def _try_merge_ptbr_upstream_unit(
     }, True
 
 
+def validate_sync_config() -> list[str]:
+    """Validate sync state JSON, deferred incompatibilities JSON, and nox-protected.txt."""
+    errors: list[str] = []
+    if SYNC_STATE_FILE.exists():
+        try:
+            data = json.loads(SYNC_STATE_FILE.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                errors.append(f"{SYNC_STATE_FILE}: root JSON value must be an object")
+            elif "ptbr_upstream_updates" in data and not isinstance(data["ptbr_upstream_updates"], dict):
+                errors.append(f"{SYNC_STATE_FILE}: ptbr_upstream_updates must be an object")
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"{SYNC_STATE_FILE}: invalid JSON ({exc})")
+
+    if DEFERRED_INCOMPATIBILITIES_FILE.exists():
+        try:
+            data = json.loads(DEFERRED_INCOMPATIBILITIES_FILE.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("incompatibilities", {}), dict):
+                errors.append(
+                    f"{DEFERRED_INCOMPATIBILITIES_FILE}: must be an object containing an 'incompatibilities' object"
+                )
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"{DEFERRED_INCOMPATIBILITIES_FILE}: invalid JSON ({exc})")
+
+    if NOX_PROTECTED_FILE.exists():
+        try:
+            get_explicit_delete_protections()
+        except (OSError, ValueError) as exc:
+            errors.append(f"{NOX_PROTECTED_FILE}: {exc}")
+
+    return errors
+
+
 def run_structural_validations() -> list[str]:
     """Run all static structural validations before invoking Gradle or pushing."""
     return (
-        validate_local_project_dependencies()
+        validate_sync_config()
+        + validate_local_project_dependencies()
         + validate_settings_modules()
         + validate_version_catalog_references()
         + validate_multisrc_compatibility()
@@ -2407,6 +2466,9 @@ def write_step_summary(
     updated_units: list[str] | None = None,
     removed_units: list[str] | None = None,
     sync_result: str = "SUCCESS",
+    upstream_sha: str | None = None,
+    deferred_units: dict[str, dict[str, object]] | None = None,
+    failure_reason: str | None = None,
 ) -> None:
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
@@ -2415,6 +2477,12 @@ def write_step_summary(
     updated_units = updated_units or []
     removed_units = removed_units or []
     lines = [f"\n## Project Nox Anime — Upstream Sync Status: `{sync_result}`\n\n"]
+    if upstream_sha:
+        lines.append(f"- **Upstream SHA:** `{upstream_sha}`\n")
+    if failure_reason:
+        lines.append(f"- **Failure/block reason:** {failure_reason}\n")
+    if upstream_sha or failure_reason:
+        lines.append("\n")
     if new_units:
         lines.append(f"### Added Extensions ({len(new_units)})\n\n")
         for u in sorted(new_units):
@@ -2438,6 +2506,12 @@ def write_step_summary(
                 lines.append(f"- `{u}` — kept Nox code, bumped to `{tag.split('→')[1].strip()}`\n")
             else:
                 lines.append(f"- `{u}` — kept Nox code, version already ahead\n")
+        lines.append("\n")
+    if deferred_units:
+        lines.append(f"### Isolated / Deferred Extensions ({len(deferred_units)})\n\n")
+        for u, info in sorted(deferred_units.items()):
+            commit = info.get("upstream_commit", "?") if isinstance(info, dict) else "?"
+            lines.append(f"- `{u}` (upstream `{commit}` — isolated pending fix)\n")
         lines.append("\n")
     ptbr_updates = load_sync_state().get("ptbr_upstream_updates")
     if isinstance(ptbr_updates, dict) and ptbr_updates:
@@ -3290,6 +3364,12 @@ def main() -> None:
     if not args.dry_run:
         ensure_clean_tree()
 
+    config_errors = validate_sync_config()
+    if config_errors:
+        for err in config_errors:
+            print(f"CONFIG_VALIDATION_ERROR: {err}", file=sys.stderr)
+        sys.exit(1)
+
     ensure_upstream_remote()
 
     git("fetch", "origin")
@@ -3327,6 +3407,8 @@ def main() -> None:
             updated_units=[],
             removed_units=[],
             sync_result="BLOCKED_DETERMINISTIC",
+            upstream_sha=upstream_head,
+            failure_reason=str(blocked_cand.get("cause") or ""),
         )
         set_github_output("should_pulse", "false")
         print_observability_footer("BLOCKED_DETERMINISTIC", "SKIPPED", "SKIPPED")
@@ -3619,6 +3701,7 @@ def main() -> None:
         distribution_dir=args.distribution_dir,
     )
     deferred_incompats = load_deferred_incompatibilities()
+    active_deferred = deferred_incompats
     units_to_apply = sorted(
         set(upstream_units)
         | set(upstream_deleted)
@@ -3679,6 +3762,7 @@ def main() -> None:
                     f"Gradle preflight failed: {err_out[-600:]}",
                     failed_units=failed_units,
                 )
+            active_deferred = newly_deferred
             git("reset", "--hard", start_head)
             remaining_val = [u for u in validation_units if u not in newly_deferred]
             bumped = apply_units(
@@ -3730,6 +3814,9 @@ def main() -> None:
             updated_units=[],
             removed_units=[],
             sync_result="BLOCKED_STRUCTURAL",
+            upstream_sha=upstream_head,
+            deferred_units=active_deferred,
+            failure_reason=str(exc),
         )
         set_github_output("should_pulse", "false")
         print_observability_footer("BLOCKED_STRUCTURAL", "SKIPPED", "SKIPPED")
@@ -3742,6 +3829,8 @@ def main() -> None:
         updated_units=updated_units,
         removed_units=removed_units,
         sync_result="SUCCESS",
+        upstream_sha=upstream_head,
+        deferred_units=active_deferred,
     )
     if args.push:
         try:

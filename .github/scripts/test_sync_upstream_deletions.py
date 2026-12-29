@@ -148,8 +148,9 @@ class SyncDeletionTest(unittest.TestCase):
         self.assertIn('name = "Tomato"', tomato_build)
         self.assertIn('libVersion = "16"', tomato_build)
         self.assertIn("contentWarning = ContentWarning.SAFE", tomato_build)
+        self.assertIn('baseUrl = "https://prod-api.tomatoanimes.com"', tomato_build)
         tomato_source = next(tomato_dir.glob("src/**/Tomato.kt")).read_text("utf-8")
-        self.assertIn("https://edge.betomato.com/v2/content/search", tomato_source)
+        self.assertIn("configuredApiUrl", tomato_source)
         self.assertIn("🔐 Login necessário", tomato_source)
 
         # Form a realistic divergence where Tomato existed in the common base,
@@ -736,6 +737,92 @@ class SyncDeletionTest(unittest.TestCase):
         self.assertIn("Updated extensions:\n  - src/en/tobeupdated", last_msg)
         self.assertIn("Removed extensions:\n  - src/en/deadext", last_msg)
 
+    def test_validate_sync_config_rejects_corrupted_state_and_protections(self):
+        gh_dir = self.repo / ".github"
+        gh_dir.mkdir(exist_ok=True)
+        (gh_dir / "sync-state.json").write_text('{"upstream_sha": "abc", "sync_status": "VALIDATED"}\n', encoding="utf-8")
+        (gh_dir / "sync-deferred-incompatibilities.json").write_text('{"incompatibilities": {}}\n', encoding="utf-8")
+        (gh_dir / "nox-protected.txt").write_text("src/pt/tomato\nsrc/all/erome\n", encoding="utf-8")
+        self.assertEqual(sync.validate_sync_config(), [])
+
+        (gh_dir / "sync-state.json").write_text("{corrupt", encoding="utf-8")
+        (gh_dir / "sync-deferred-incompatibilities.json").write_text("[]", encoding="utf-8")
+        (gh_dir / "nox-protected.txt").write_text("invalid-entry\n", encoding="utf-8")
+        errors = sync.validate_sync_config()
+        self.assertTrue(any("sync-state.json" in e for e in errors))
+        self.assertTrue(any("sync-deferred-incompatibilities.json" in e for e in errors))
+        self.assertTrue(any("nox-protected.txt" in e for e in errors))
+
+    def test_nox_exclusive_erome_and_tubepussy_preserved_in_repo(self):
+        for unit in ("src/all/erome", "src/all/tubepussy"):
+            self.assertTrue((ROOT / unit / "build.gradle.kts").is_file(), f"{unit} must exist in repo")
+            self.add_source(unit, 1)
+        run("git", "switch", "main", cwd=self.repo)
+        run("git", "add", "-A", cwd=self.repo)
+        run("git", "commit", "-m", "Seed Nox exclusive units", cwd=self.repo)
+        base = run("git", "rev-parse", "HEAD", cwd=self.repo)
+        run("git", "switch", "-c", "up-no-excl", self.base, cwd=self.repo)
+        self.add_source("src/fr/upstream_only", 1)
+        run("git", "add", "-A", cwd=self.repo)
+        run("git", "commit", "-m", "Upstream change without Nox exclusives", cwd=self.repo)
+        run("git", "update-ref", "refs/remotes/upstream/master", "HEAD", cwd=self.repo)
+        run("git", "switch", "main", cwd=self.repo)
+
+        up_units = sync.collect_units(sync.changed_entries(self.base, "upstream/master"))[0]
+        main_units = sync.collect_units(sync.changed_entries(self.base, "HEAD"))[0]
+        _, _, nox_only, deleted, _ = sync.classify_sync_units(
+            self.base, "upstream/master", up_units, main_units, [],
+        )
+        for unit in ("src/all/erome", "src/all/tubepussy"):
+            self.assertIn(unit, nox_only)
+            self.assertNotIn(unit, deleted)
+
+    def test_fetch_deployed_version_codes_retries_transient_http_error(self):
+        import io
+        import urllib.error
+        payload = json.dumps([
+            {"pkg": "eu.kanade.tachiyomi.animeextension.en.alpha", "code": 42},
+        ]).encode("utf-8")
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return payload
+
+        transient = urllib.error.HTTPError(
+            "https://example.invalid/index.min.json", 503, "Service Unavailable", {}, io.BytesIO(b""),
+        )
+        with patch.object(sync.urllib.request, "urlopen", side_effect=[transient, _FakeResp()]) as mock_open, \
+             patch.object(sync.time, "sleep") as mock_sleep:
+            codes = sync.fetch_deployed_version_codes()
+        self.assertEqual(codes.get("src/en/alpha"), 42)
+        self.assertEqual(mock_open.call_count, 2)
+        mock_sleep.assert_called_once()
+
+    def test_write_step_summary_includes_upstream_sha_deferred_and_failure(self):
+        summary_path = self.repo / "test_summary_extended.md"
+        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary_path)}):
+            sync.write_step_summary(
+                protected=[],
+                bumped=[],
+                sync_result="BLOCKED_STRUCTURAL",
+                upstream_sha="6f1aab1c0c9d6e31ea594f0eeb428e8e1bf76a1d",
+                deferred_units={
+                    "src/es/broken": {"upstream_commit": "6f1aab1c0c", "cause": "compile error"},
+                },
+                failure_reason="preflight failed",
+            )
+        content = summary_path.read_text(encoding="utf-8")
+        self.assertIn("`6f1aab1c0c9d6e31ea594f0eeb428e8e1bf76a1d`", content)
+        self.assertIn("Failure/block reason", content)
+        self.assertIn("preflight failed", content)
+        self.assertIn("### Isolated / Deferred Extensions (1)", content)
+        self.assertIn("`src/es/broken`", content)
 
 
 def shutil_rmtree(path: Path) -> None:
